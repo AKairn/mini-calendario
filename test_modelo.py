@@ -3,7 +3,7 @@
 import codecs
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import modelo
@@ -18,7 +18,7 @@ class TestEvento(unittest.TestCase):
         self.assertFalse(e.ocurre_en(date(2027, 11, 17)))
 
     def test_evento_anual_se_repite(self):
-        e = Evento("Cumple Bestie", "1990-03-14", anual=True)
+        e = Evento("Cumple Bestie", "1990-03-14", repetir="anual")
         self.assertTrue(e.ocurre_en(date(2026, 3, 14)))
         self.assertTrue(e.ocurre_en(date(2030, 3, 14)))
         self.assertFalse(e.ocurre_en(date(2026, 3, 15)))
@@ -26,10 +26,44 @@ class TestEvento(unittest.TestCase):
         self.assertEqual(e.anios(date(2026, 3, 14)), 36)
 
     def test_anual_29_febrero(self):
-        e = Evento("Bisiesto", "2000-02-29", anual=True)
+        e = Evento("Bisiesto", "2000-02-29", repetir="anual")
         self.assertTrue(e.ocurre_en(date(2024, 2, 29)))
         self.assertTrue(e.ocurre_en(date(2026, 2, 28)))
         self.assertFalse(e.ocurre_en(date(2024, 2, 28)))
+        # Antes de nacer tampoco: hasta la v0.3.1 salía el 28 de febrero de 1999.
+        self.assertFalse(e.ocurre_en(date(1999, 2, 28)))
+
+    def test_repeticion_diaria(self):
+        e = Evento("Pastilla", "2026-11-25", repetir="diaria")
+        self.assertFalse(e.ocurre_en(date(2026, 11, 24)))   # antes de empezar no
+        for dia in (date(2026, 11, 25), date(2026, 11, 26), date(2027, 2, 28)):
+            self.assertTrue(e.ocurre_en(dia), dia)
+
+    def test_repeticion_semanal(self):
+        e = Evento("Clase de japonés", "2026-11-17", repetir="semanal")   # martes
+        for dia in (date(2026, 11, 17), date(2026, 11, 24), date(2027, 1, 5)):
+            self.assertTrue(e.ocurre_en(dia), dia)
+        self.assertFalse(e.ocurre_en(date(2026, 11, 18)))
+        self.assertFalse(e.ocurre_en(date(2026, 11, 10)))   # martes, pero antes de empezar
+
+    def test_repeticion_mensual(self):
+        e = Evento("Copia de seguridad", "2026-11-01", repetir="mensual")
+        for dia in (date(2026, 11, 1), date(2026, 12, 1), date(2027, 2, 1)):
+            self.assertTrue(e.ocurre_en(dia), dia)
+        self.assertFalse(e.ocurre_en(date(2026, 12, 2)))
+        self.assertFalse(e.ocurre_en(date(2026, 10, 1)))    # antes de empezar
+
+    def test_mensual_en_meses_cortos_cae_el_ultimo_dia(self):
+        # Como los cumpleaños del 29 de febrero: si el mes no tiene ese día, el último del mes.
+        e = Evento("Alquiler", "2026-01-31", repetir="mensual")
+        for (anio, mes), dia in {(2026, 2): 28, (2028, 2): 29, (2026, 4): 30, (2026, 3): 31}.items():
+            self.assertTrue(e.ocurre_en(date(anio, mes, dia)), f"{anio}-{mes}-{dia}")
+            self.assertFalse(e.ocurre_en(date(anio, mes, dia - 1)), f"{anio}-{mes}-{dia - 1}")
+        # Un 30 sale el 30 en marzo (no también el 31) y el 28 en febrero.
+        e = Evento("Recibo", "2026-01-30", repetir="mensual")
+        self.assertTrue(e.ocurre_en(date(2026, 3, 30)))
+        self.assertFalse(e.ocurre_en(date(2026, 3, 31)))
+        self.assertTrue(e.ocurre_en(date(2026, 2, 28)))
 
     def test_hora_texto(self):
         self.assertEqual(Evento("A", "2026-01-01").hora_texto(), "Todo el día")
@@ -72,20 +106,53 @@ class TestEvento(unittest.TestCase):
             with self.assertRaises(ValueError, msg=repr(mala)):
                 Evento("X", mala).validar()
 
+    def test_validar_todo_el_dia_borra_las_horas(self):
+        # Regresión v0.3.2: una hora que no es texto en un evento de todo el día (solo editando a
+        # mano) hacía saltar TypeError al ordenar: la app no abría o no guardaba, sin avisar.
+        e = Evento("Puente", "2026-11-21", inicio=9, fin="10:00")
+        e.validar()
+        self.assertEqual((e.inicio, e.fin), (None, None))
+
+    def test_validar_repetir(self):
+        for valor in modelo.REPETICIONES:
+            Evento("X", "2026-01-01", repetir=valor).validar()
+        for malo in ("Cada mes", "mensualmente", "Anual", "", None, True):
+            with self.assertRaises(ValueError, msg=repr(malo)) as ctx:
+                Evento("X", "2026-01-01", repetir=malo).validar()
+            self.assertIn('"repetir"', str(ctx.exception))
+
     def test_mostrar_edad(self):
         dia = date(2026, 3, 14)
-        self.assertEqual(Evento("A", "1990-03-14", anual=True).anios(dia), 36)
-        self.assertIsNone(Evento("A", "1990-03-14", anual=True, mostrar_edad=False).anios(dia))
-        self.assertIsNone(Evento("A", "1990-03-14", anual=False).anios(dia))
+        self.assertEqual(Evento("A", "1990-03-14", repetir="anual").anios(dia), 36)
+        self.assertIsNone(Evento("A", "1990-03-14", repetir="anual", mostrar_edad=False).anios(dia))
+        self.assertIsNone(Evento("A", "1990-03-14").anios(dia))
+        self.assertIsNone(Evento("A", "1990-03-14", repetir="mensual").anios(dia))
 
     def test_validar_exige_booleanos(self):
         # Regresión v0.3.1: "anual": "false" (con comillas) se tomaba como verdadero y el evento
-        # se repetía cada año sin avisar.
-        for campo in ("todo_el_dia", "anual", "mostrar_edad"):
+        # se repetía cada año sin avisar. "anual" ya no existe (ver test_cargar_formato_antiguo).
+        for campo in ("todo_el_dia", "mostrar_edad"):
             for malo in ("false", "true", "", 0, 1, None):
                 with self.assertRaises(ValueError, msg=f"{campo}={malo!r}") as ctx:
                     Evento("X", "2026-01-01", **{campo: malo}).validar()
                 self.assertIn(f'"{campo}"', str(ctx.exception))
+
+    def test_ha_terminado(self):
+        ahora = datetime(2026, 11, 25, 12, 0)
+        hoy, ayer, manana = date(2026, 11, 25), date(2026, 11, 24), date(2026, 11, 26)
+        acaba_ahora = Evento("Dentista", "2026-11-25", False, "10:00", "12:00")
+        sin_fin = Evento("Llamar", "2026-11-25", False, "11:59")
+        en_curso = Evento("Reunión", "2026-11-25", False, "11:00", "13:00")
+        mas_tarde = Evento("Cena", "2026-11-25", False, "21:00", "23:00")
+        todo_el_dia = Evento("Festivo", "2026-11-25")
+        self.assertTrue(acaba_ahora.ha_terminado(hoy, ahora))
+        self.assertTrue(sin_fin.ha_terminado(hoy, ahora))        # sin fin cuenta la hora de inicio
+        self.assertFalse(en_curso.ha_terminado(hoy, ahora))
+        self.assertFalse(mas_tarde.ha_terminado(hoy, ahora))
+        self.assertFalse(todo_el_dia.ha_terminado(hoy, ahora))   # lo de todo el día de hoy, nunca
+        self.assertTrue(todo_el_dia.ha_terminado(ayer, ahora))   # lo de días anteriores, siempre
+        self.assertTrue(mas_tarde.ha_terminado(ayer, ahora))
+        self.assertFalse(acaba_ahora.ha_terminado(manana, ahora))
 
 
 class TestPersistencia(unittest.TestCase):
@@ -101,22 +168,44 @@ class TestPersistencia(unittest.TestCase):
 
     def test_guardar_y_cargar_ida_y_vuelta(self):
         eventos = [
-            Evento("Cumple Bestie", "1990-03-14", anual=True, color="verde"),
-            Evento("Dentista", "2026-11-17", todo_el_dia=False, inicio="10:00", fin="10:30", notas="Llevar tarjeta"),
+            Evento("Cumple Bestie", "1990-03-14", repetir="anual", color="verde"),
+            Evento("Reunión", "2026-11-17", todo_el_dia=False, inicio="10:00", fin="10:30",
+                   notas="Llevar tarjeta", color="marrón", repetir="semanal"),
         ]
         modelo.guardar(eventos, self.ruta)
         cargados = modelo.cargar(self.ruta)
         self.assertEqual(sorted(cargados, key=lambda e: e.titulo), sorted(eventos, key=lambda e: e.titulo))
-        self.assertIn("Cumple Bestie", self.ruta.read_text(encoding="utf-8"))  # sin escapes \u
+        texto = self.ruta.read_text(encoding="utf-8")
+        # Con tildes de verdad: hasta la v0.3.2 el test buscaba "Cumple Bestie", que no tiene
+        # ninguna, y habría pasado aunque se escribiera "Reunión".
+        self.assertIn("Reunión", texto)
+        self.assertIn("marrón", texto)
+        self.assertNotIn("\\u00", texto)
+        self.assertIn(f'"version": {modelo.VERSION_FORMATO}', texto)
 
     def test_cargar_ignora_claves_desconocidas(self):
         self.ruta.write_text('{"eventos": [{"titulo": "X", "fecha": "2026-01-01", "campo_futuro": 1}]}', encoding="utf-8")
         self.assertEqual(modelo.cargar(self.ruta)[0].titulo, "X")
 
-    def test_cargar_json_antiguo_sin_mostrar_edad(self):
-        self.ruta.write_text('{"eventos": [{"titulo": "Cumple", "fecha": "1990-03-14", "anual": true}]}',
-                             encoding="utf-8")
-        self.assertTrue(modelo.cargar(self.ruta)[0].mostrar_edad)
+    def test_cargar_formato_antiguo(self):
+        # Ficheros guardados hasta la v0.3.1 (formato 1): "anual" en lugar de "repetir", y los
+        # anteriores a la v0.3, sin "mostrar_edad".
+        self.ruta.write_text(
+            '{"version": 1, "eventos": ['
+            '{"titulo": "Cumple", "fecha": "1990-03-14", "anual": true},'
+            '{"titulo": "Dentista", "fecha": "2026-11-17", "anual": false, "mostrar_edad": true},'
+            '{"titulo": "A mano", "fecha": "2026-11-17", "anual": true, "repetir": "mensual"}]}',
+            encoding="utf-8")
+        cumple, dentista, a_mano = modelo.cargar(self.ruta)
+        self.assertEqual((cumple.repetir, cumple.mostrar_edad), ("anual", True))
+        self.assertEqual(dentista.repetir, "no")
+        self.assertEqual(a_mano.repetir, "mensual")   # con los dos campos, manda "repetir"
+        # Al guardar se escribe en el formato nuevo.
+        modelo.guardar([cumple, dentista, a_mano], self.ruta)
+        texto = self.ruta.read_text(encoding="utf-8")
+        self.assertNotIn('"anual":', texto)   # la clave antigua ya no se escribe
+        self.assertIn('"repetir": "anual"', texto)
+        self.assertIn('"version": 2', texto)
 
     def test_cargar_normaliza_horas_guardadas_sin_cero(self):
         # Datos guardados con la v0.2, que permitía "9:00".
@@ -124,6 +213,21 @@ class TestPersistencia(unittest.TestCase):
                              ' "inicio": "9:00", "fin": "9:30"}]}', encoding="utf-8")
         e = modelo.cargar(self.ruta)[0]
         self.assertEqual((e.inicio, e.fin), ("09:00", "09:30"))
+
+    def test_todo_el_dia_con_hora_numerica_se_puede_ordenar_y_guardar(self):
+        # Regresión v0.3.2: con "inicio": 9 en un evento de todo el día, al dibujar ese día (si
+        # tenía otro de todo el día) o al guardar (si había otro evento esa fecha) saltaba
+        # TypeError: '<' not supported between instances of 'str' and 'int'.
+        self.ruta.write_text('{"eventos": [{"titulo": "Puente", "fecha": "2026-11-21", "inicio": 9},'
+                             ' {"titulo": "Festivo", "fecha": "2026-11-21"},'
+                             ' {"titulo": "Cita", "fecha": "2026-11-21", "todo_el_dia": false, "inicio": "10:00"}]}',
+                             encoding="utf-8")
+        eventos = modelo.cargar(self.ruta)
+        self.assertEqual([e.titulo for e in modelo.eventos_del_dia(eventos, date(2026, 11, 21))],
+                         ["Festivo", "Puente", "Cita"])
+        modelo.guardar(eventos, self.ruta)
+        puente = next(e for e in modelo.cargar(self.ruta) if e.titulo == "Puente")
+        self.assertIsNone(puente.inicio)
 
     def test_cargar_sin_lista_eventos_no_abre_vacio(self):
         # Regresión v0.3.1: con la clave mal escrita ("Eventos") se cargaba una lista vacía sin
@@ -157,7 +261,9 @@ class TestPersistencia(unittest.TestCase):
             '{"eventos": [{"titulo": "Cena", "fecha": "2026-01-01", "todo_el_dia": false,'
             ' "inicio": "25:00"}]}': "25:00",
             '{"eventos": ["texto suelto"]}': "evento nº 1",
+            # Formato antiguo con el booleano entre comillas (regresión v0.3.1).
             '{"eventos": [{"titulo": "Cena", "fecha": "2026-01-01", "anual": "false"}]}': '"anual"',
+            '{"eventos": [{"titulo": "Cena", "fecha": "2026-01-01", "repetir": "cada mes"}]}': '"repetir"',
         }
         for contenido, se_espera in casos.items():
             self.ruta.write_text(contenido, encoding="utf-8")
@@ -173,7 +279,7 @@ class TestConsultas(unittest.TestCase):
             Evento("Reunión", "2026-11-17", todo_el_dia=False, inicio="12:00", fin="13:00"),
             Evento("Dentista", "2026-11-17", todo_el_dia=False, inicio="10:00", fin="10:30"),
             Evento("Festivo", "2026-11-17"),
-            Evento("Cumple Bestie", "1990-11-17", anual=True),
+            Evento("Cumple Bestie", "1990-11-17", repetir="anual"),
             Evento("Otro día", "2026-11-18"),
         ]
 
@@ -190,6 +296,23 @@ class TestConsultas(unittest.TestCase):
     def test_inicio_semana(self):
         self.assertEqual(modelo.inicio_semana(date(2026, 11, 16)), date(2026, 11, 16))  # lunes
         self.assertEqual(modelo.inicio_semana(date(2026, 11, 22)), date(2026, 11, 16))  # domingo
+
+    def test_proximo_cambio(self):
+        # Cuándo hay que redibujar para que un evento de hoy se vea en gris al terminar.
+        eventos = [
+            Evento("Dentista", "2026-11-25", False, "10:00", "10:30"),
+            Evento("Llamar", "2026-11-25", False, "12:15"),
+            Evento("Clase", "2026-11-18", False, "18:00", "19:30", repetir="semanal"),  # también hoy
+            Evento("Festivo", "2026-11-25"),
+            Evento("Mañana", "2026-11-26", False, "08:00", "09:00"),
+        ]
+
+        def cambio(h, m):
+            return modelo.proximo_cambio(eventos, datetime(2026, 11, 25, h, m))
+        self.assertEqual(cambio(9, 0), datetime(2026, 11, 25, 10, 30))
+        self.assertEqual(cambio(10, 30), datetime(2026, 11, 25, 12, 15))   # el dentista ya ha terminado
+        self.assertEqual(cambio(13, 0), datetime(2026, 11, 25, 19, 30))    # la clase semanal de hoy
+        self.assertEqual(cambio(20, 0), datetime(2026, 11, 26, 0, 0))      # nada más hoy: medianoche
 
 
 if __name__ == "__main__":
