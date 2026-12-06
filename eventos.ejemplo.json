@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "eventos": [
     {
       "titulo": "Cumple Bestie",
@@ -8,7 +8,7 @@
       "inicio": null,
       "fin": null,
       "color": "verde",
-      "anual": true,
+      "repetir": "anual",
       "notas": "",
       "mostrar_edad": true
     },
@@ -19,8 +19,19 @@
       "inicio": null,
       "fin": null,
       "color": "azul",
-      "anual": true,
+      "repetir": "anual",
       "notas": "",
+      "mostrar_edad": true
+    },
+    {
+      "titulo": "Copia de seguridad",
+      "fecha": "2026-11-01",
+      "todo_el_dia": true,
+      "inicio": null,
+      "fin": null,
+      "color": "turquesa",
+      "repetir": "mensual",
+      "notas": "Copiar eventos.json",
       "mostrar_edad": true
     },
     {
@@ -30,7 +41,7 @@
       "inicio": "10:00",
       "fin": "10:30",
       "color": "rojo",
-      "anual": false,
+      "repetir": "no",
       "notas": "Llevar tarjeta",
       "mostrar_edad": true
     },
@@ -41,7 +52,7 @@
       "inicio": "18:00",
       "fin": "19:30",
       "color": "morado",
-      "anual": false,
+      "repetir": "semanal",
       "notas": "",
       "mostrar_edad": true
     },
@@ -52,7 +63,7 @@
       "inicio": "19:00",
       "fin": "20:00",
       "color": "verde",
-      "anual": false,
+      "repetir": "no",
       "notas": "",
       "mostrar_edad": true
     },
@@ -63,7 +74,7 @@
       "inicio": null,
       "fin": null,
       "color": "naranja",
-      "anual": false,
+      "repetir": "no",
       "notas": "",
       "mostrar_edad": true
     },
@@ -74,7 +85,7 @@
       "inicio": "09:00",
       "fin": "09:30",
       "color": "gris",
-      "anual": false,
+      "repetir": "no",
       "notas": "",
       "mostrar_edad": true
     },
@@ -85,7 +96,7 @@
       "inicio": "11:00",
       "fin": "12:30",
       "color": "azul",
-      "anual": false,
+      "repetir": "no",
       "notas": "Antes de la entrega",
       "mostrar_edad": true
     },
@@ -96,7 +107,7 @@
       "inicio": "21:00",
       "fin": "23:00",
       "color": "morado",
-      "anual": false,
+      "repetir": "no",
       "notas": "",
       "mostrar_edad": true
     }

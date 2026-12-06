@@ -9,7 +9,7 @@ import importlib.util
 import shutil
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -89,6 +89,22 @@ class TestGUI(unittest.TestCase):
             if getattr(c, "dia", None) == dia:
                 return c
         self.fail(f"no encuentro la celda del día {dia}")
+
+    def _simular_ahora(self, momento):
+        """Hace que la app crea que es `momento` (ver calendario.ahora). Devuelve una lista de un
+        elemento para poder cambiar la hora a mitad del test."""
+        reloj = [momento]
+        self.cal.ahora = lambda: reloj[0]
+        return reloj
+
+    def _filas_por_titulo(self, titulos):
+        """{titulo: fila} de las filas de evento visibles (3 días, Día y Semana)."""
+        filas = {}
+        for f in _todos(self.app.contenido):
+            if hasattr(f, "pasado"):
+                texto = " ".join(self._textos(f))
+                filas.update({t: f for t in titulos if t in texto})
+        return filas
 
     # --- vistas y navegación ----------------------------------------------------
 
@@ -173,6 +189,8 @@ class TestGUI(unittest.TestCase):
                            "con la ventana grande deberían verse más eventos por celda")
 
     def test_mes_sin_contador_si_caben_todos(self):
+        # Sin los datos de ejemplo: tienen eventos que se repiten y alguno podría caer hoy.
+        self.app.eventos.clear()
         self._anadir_eventos_hoy(1)
         self._mostrar("mes")
         celda = self._celda_mes(self.hoy)
@@ -267,8 +285,10 @@ class TestGUI(unittest.TestCase):
         for titulo, mostrar in (("Cumple con edad", True), ("Cumple sin edad", False)):
             self.app.nuevo_evento(self.hoy)
             form = self._formulario()
-            self.assertIn("disabled", form.c_mostrar_edad.state(), "sin 'Se repite cada año' no aplica")
-            form.v_anual.set(True); form._alternar_edad()
+            self.assertIn("disabled", form.c_mostrar_edad.state(), "con 'Repetir: No' no aplica")
+            form.v_repetir.set("Cada mes"); form._alternar_edad()
+            self.assertIn("disabled", form.c_mostrar_edad.state(), "con 'Cada mes' tampoco")
+            form.v_repetir.set("Cada año"); form._alternar_edad()
             self.assertNotIn("disabled", form.c_mostrar_edad.state())
             form.v_titulo.set(titulo)
             form.v_fecha.set(nacimiento)
@@ -282,6 +302,131 @@ class TestGUI(unittest.TestCase):
         self.assertIn("Cumple con edad (32)", textos)
         self.assertIn("Cumple sin edad", textos)
         self.assertNotIn("Cumple sin edad (32)", textos)
+
+    def test_fin_opcional_desde_el_formulario(self):
+        # v0.3.2: ya se podía dejar el fin vacío, pero el formulario no lo decía.
+        self.app.nuevo_evento(self.hoy)
+        form = self._formulario()
+        ayudas = [w.cget("text") for w in _todos(form) if w.winfo_class() == "TLabel"]
+        self.assertTrue(any("el fin es opcional" in str(t) for t in ayudas), ayudas)
+        form.v_titulo.set("Solo inicio")
+        form.v_todo_el_dia.set(False); form._alternar_horas()
+        form.v_inicio.set("9:00"); form.v_fin.set("")
+        form._guardar(); self.app.update()
+        guardado = next(e for e in modelo.cargar(self.ruta) if e.titulo == "Solo inicio")
+        self.assertEqual((guardado.inicio, guardado.fin), ("09:00", None))
+        self.app.fecha = self.hoy
+        self._mostrar("dia")
+        self.assertIn("09:00", self._textos(self._filas_por_titulo(["Solo inicio"])["Solo inicio"]))
+
+    def test_repetir_desde_el_formulario(self):
+        # v0.3.2: desplegable "Repetir" en lugar de la casilla "Se repite cada año".
+        self.assertEqual(list(self.cal.REPETIR_TEXTOS), modelo.REPETICIONES)
+        self.app.nuevo_evento(date(2026, 1, 31))
+        form = self._formulario()
+        self.assertEqual(form.v_repetir.get(), "No")
+        self.assertEqual(list(self.app.tk.splitlist(form.c_repetir.cget("values"))),
+                         list(self.cal.REPETIR_TEXTOS.values()))
+        form.v_titulo.set("Alquiler")
+        form.v_repetir.set("Cada mes")
+        form._guardar(); self.app.update()
+        guardado = next(e for e in modelo.cargar(self.ruta) if e.titulo == "Alquiler")
+        self.assertEqual(guardado.repetir, "mensual")
+        # Mes de febrero de 2026 (la cuadrícula va del lunes 26 de enero al domingo 1 de marzo):
+        # sale el 31 de enero (su fecha) y el 28 de febrero (último día del mes), una vez cada uno.
+        self.app.fecha = date(2026, 2, 10)
+        self._mostrar("mes")
+        dias = [c.dia for c in self.app.contenido.winfo_children()
+                if hasattr(c, "etiquetas") and any(et.cget("text") == "Alquiler" for et in c.etiquetas)]
+        self.assertEqual(dias, [date(2026, 1, 31), date(2026, 2, 28)])
+        # Al editarlo, el desplegable muestra lo guardado.
+        self.app.editar_evento(next(e for e in self.app.eventos if e.titulo == "Alquiler"))
+        self.assertEqual(self._formulario().v_repetir.get(), "Cada mes")
+
+    def test_eventos_pasados_en_gris(self):
+        # v0.3.2: lo de días anteriores y lo de hoy que ya ha terminado se ve apagado.
+        hoy, ayer, manana = self.hoy, self.hoy - timedelta(days=1), self.hoy + timedelta(days=1)
+        self._simular_ahora(datetime.combine(hoy, time(12, 0)))
+        self.app.eventos[:] = [
+            Evento("Recado de ayer", ayer.isoformat(), color="amarillo"),
+            Evento("Terminado", hoy.isoformat(), False, "09:00", "10:00", color="verde"),
+            Evento("Sin fin", hoy.isoformat(), False, "11:00"),
+            Evento("En curso", hoy.isoformat(), False, "11:00", "13:00"),
+            Evento("Festivo", hoy.isoformat(), color="amarillo"),
+            Evento("Recado de mañana", manana.isoformat()),
+        ]
+        pasados = {"Recado de ayer", "Terminado", "Sin fin"}
+        titulos = [e.titulo for e in self.app.eventos]
+        for vista, fecha in (("tres", ayer), ("dia", hoy), ("semana", hoy)):
+            self.app.fecha = fecha
+            self._mostrar(vista)
+            filas = self._filas_por_titulo(titulos)
+            self.assertIn("Terminado", filas, vista)
+            for titulo, fila in filas.items():
+                self.assertEqual(fila.pasado, titulo in pasados, f"{titulo} en {vista}")
+                color_texto = {str(w.cget("fg")) for w in _todos(fila)
+                               if w.winfo_class() == "Label" and titulo in str(w.cget("text"))}
+                esperado = self.cal.TEXTO_PASADO if titulo in pasados else "black"
+                self.assertEqual(color_texto, {esperado}, f"{titulo} en {vista}")
+        # Mes: etiqueta con el color aclarado y texto gris; las demás, con su color.
+        self.app.fecha = hoy
+        self._mostrar("mes")
+        for c in self.app.contenido.winfo_children():
+            for et, e in zip(getattr(c, "etiquetas", []), modelo.eventos_del_dia(self.app.eventos, getattr(c, "dia", hoy))):
+                color = self.cal.COLORES_HEX[e.color]
+                if e.titulo in pasados:
+                    esperado = (self.cal.aclarar(color), self.cal.TEXTO_PASADO_MES)
+                else:
+                    esperado = (color, self.cal.texto_sobre(color))
+                self.assertEqual((str(et.cget("bg")), str(et.cget("fg"))), esperado, e.titulo)
+
+    def test_redibujo_programado_al_terminar_un_evento(self):
+        # v0.3.2: con la ventana abierta, el evento se apaga en cuanto termina (after()).
+        reloj = self._simular_ahora(datetime.combine(self.hoy, time(10, 29, 30)))
+        self.app.eventos[:] = [Evento("Dentista", self.hoy.isoformat(), False, "10:00", "10:30")]
+        self.app.fecha = self.hoy
+        self._mostrar("dia")
+        self.assertEqual(self.app.ms_hasta_redibujo, 31_000)   # 30 s hasta las 10:30 + 1 s de margen
+        primero = self.app._id_redibujo
+        self.assertIn(primero, self.app.tk.splitlist(self.app.tk.call("after", "info")))
+        self.assertFalse(self._filas_por_titulo(["Dentista"])["Dentista"].pasado)
+        # Lo que hará after() a esa hora:
+        reloj[0] = datetime.combine(self.hoy, time(10, 30, 1))
+        self.app.mostrar(); self.app.update()
+        self.assertTrue(self._filas_por_titulo(["Dentista"])["Dentista"].pasado)
+        pendientes = self.app.tk.splitlist(self.app.tk.call("after", "info"))
+        self.assertNotIn(primero, pendientes, "el redibujado anterior debe cancelarse")
+        self.assertIn(self.app._id_redibujo, pendientes)
+        # No queda nada más hoy: el siguiente es a medianoche.
+        hasta_medianoche = datetime.combine(self.hoy + timedelta(days=1), time()) - reloj[0]
+        self.assertEqual(self.app.ms_hasta_redibujo, int(hasta_medianoche.total_seconds() * 1000) + 1000)
+
+    def test_colores_y_texto_legible_en_mes(self):
+        # v0.3.2: cuatro colores más y, en Mes, texto blanco u oscuro según cuál se lea mejor.
+        cal = self.cal
+        self.assertEqual(list(cal.COLORES_HEX), modelo.COLORES)
+        self.assertEqual(len(modelo.COLORES), 10)
+        self.assertAlmostEqual(cal.contraste("#000000", "#ffffff"), 21, places=1)
+        self.assertEqual(cal.aclarar("#000000", 0.5), "#808080")
+        self.assertEqual(cal.aclarar("#3b6fd1", 0), "#3b6fd1")
+        for nombre, color in cal.COLORES_HEX.items():
+            elegido = cal.texto_sobre(color)
+            otro = cal.TEXTO_OSCURO if elegido == "#ffffff" else "#ffffff"
+            self.assertGreaterEqual(cal.contraste(color, elegido), cal.contraste(color, otro), nombre)
+        self.assertEqual(cal.texto_sobre(cal.COLORES_HEX["amarillo"]), cal.TEXTO_OSCURO)
+        self.assertEqual(cal.texto_sobre(cal.COLORES_HEX["naranja"]), cal.TEXTO_OSCURO)
+        self.assertGreaterEqual(cal.contraste(cal.COLORES_HEX["verde"], "#ffffff"), 4.5)
+        # Un evento de todo el día de cada color hoy (nunca cuentan como pasados): en Mes cada
+        # etiqueta lleva su color y el texto que mejor se lee.
+        self.app.eventos[:] = [Evento(f"Color {n}", self.hoy.isoformat(), color=n) for n in modelo.COLORES]
+        self.app.fecha = self.hoy
+        self._mostrar("mes")
+        celda = self._celda_mes(self.hoy)
+        vistos = {}
+        for et in celda.etiquetas:
+            nombre = et.cget("text").removeprefix("Color ")
+            vistos[nombre] = (str(et.cget("bg")), str(et.cget("fg")))
+        self.assertEqual(vistos, {n: (h, cal.texto_sobre(h)) for n, h in cal.COLORES_HEX.items()})
 
     def test_crear_editar_borrar_desde_formulario(self):
         self.app.nuevo_evento(self.hoy)

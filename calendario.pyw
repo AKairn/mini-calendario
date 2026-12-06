@@ -9,7 +9,7 @@ from __future__ import annotations
 import calendar
 import sys
 import tkinter as tk
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from tkinter import messagebox, ttk
 
 import modelo
@@ -25,12 +25,20 @@ NOMBRES_RELATIVOS = {-1: "Ayer", 0: "Hoy", 1: "Mañana", 2: "Pasado mañana"}
 
 COLORES_HEX = {
     "azul": "#3b6fd1",
-    "verde": "#2e9e5b",
+    "verde": "#27854c",     # hasta la v0.3.1, #2e9e5b: con texto blanco se leía mal (3,4:1)
     "rojo": "#d1483b",
     "naranja": "#e08a2e",
     "morado": "#8a5cc9",
     "gris": "#7a7a7a",
+    "rosa": "#d81b60",
+    "turquesa": "#00838f",
+    "amarillo": "#f2c200",
+    "marrón": "#795548",
 }
+TEXTO_OSCURO = "#333333"       # texto de las etiquetas del Mes sobre colores claros (amarillo, naranja)
+TEXTO_PASADO = "#9a9a9a"       # eventos que ya han pasado
+TEXTO_PASADO_MES = "#6e6e6e"   # lo mismo, sobre el color aclarado de las etiquetas del Mes
+ACLARADO_PASADO = 0.6          # cuánto se mezcla con blanco el color de un evento pasado
 FONDO = "#f7f7f7"
 FONDO_HOY = "#fff4d6"
 FONDO_FINDE = "#efefef"
@@ -47,6 +55,46 @@ DIAS_VISTA_TRES = 3
 
 # Vistas: clave interna -> texto del botón (en el orden en que aparecen en la barra).
 VISTAS = {"tres": "3 días", "dia": "Día", "semana": "Semana", "mes": "Mes"}
+
+# Valor de "repetir" en el JSON -> texto del desplegable del formulario (mismo orden que modelo.REPETICIONES).
+REPETIR_TEXTOS = {"no": "No", "diaria": "Cada día", "semanal": "Cada semana",
+                  "mensual": "Cada mes", "anual": "Cada año"}
+
+
+def ahora() -> datetime:
+    """La fecha y hora actuales. Todo lo que depende de "hoy" pasa por aquí: así los tests y el
+    comando de las capturas del README (PROYECTO.md §7) pueden simular otro momento."""
+    return datetime.now()
+
+
+def _luminancia(color: str) -> float:
+    """Luminancia relativa de un color "#rrggbb" (fórmula de las pautas de accesibilidad WCAG)."""
+    def canal(c: int) -> float:
+        c = c / 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * canal(r) + 0.7152 * canal(g) + 0.0722 * canal(b)
+
+
+def contraste(a: str, b: str) -> float:
+    """Contraste entre dos colores "#rrggbb": de 1 (iguales) a 21 (negro sobre blanco)."""
+    claro, oscuro = sorted((_luminancia(a), _luminancia(b)), reverse=True)
+    return (claro + 0.05) / (oscuro + 0.05)
+
+
+def texto_sobre(fondo: str) -> str:
+    """Blanco u oscuro, el que mejor se lea sobre `fondo` (en Mes, el título va sobre el color)."""
+    return "#ffffff" if contraste(fondo, "#ffffff") >= contraste(fondo, TEXTO_OSCURO) else TEXTO_OSCURO
+
+
+def aclarar(color: str, cuanto: float = ACLARADO_PASADO) -> str:
+    """Mezcla un color "#rrggbb" con blanco: 0 lo deja igual y 1 lo vuelve blanco.
+
+    tkinter no tiene transparencia por widget (solo la de la ventana entera), así que los
+    eventos pasados se "apagan" con colores más claros.
+    """
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return "#{:02x}{:02x}{:02x}".format(*(round(c + (255 - c) * cuanto) for c in (r, g, b)))
 
 
 def activar_dpi_windows() -> None:
@@ -85,7 +133,7 @@ def titulo_y_subtitulo(dia: date, hoy: date) -> tuple[str, str]:
 
 
 def titulo_evento(e: Evento, dia: date) -> str:
-    """Título con los años cumplidos si es anual y tiene la edad activada.
+    """Título con los años cumplidos si se repite cada año y tiene la edad activada.
 
     La vista Mes no lo usa a propósito: en sus celdas no sobra espacio.
     """
@@ -168,8 +216,11 @@ class App(tk.Tk):
         super().__init__()
         self.ruta = ruta
         self.eventos: list[Evento] = eventos
-        self.fecha = date.today()      # fecha de referencia de la vista actual (la misma para todas)
+        self._momento = ahora()        # el "ahora" con el que se dibujó la vista actual (ver mostrar())
+        self.fecha = self._momento.date()   # fecha de referencia de la vista actual (la misma para todas)
         self.vista = "tres"
+        self._id_redibujo = None       # redibujado programado con after() (ver _programar_redibujo())
+        self.ms_hasta_redibujo = None
         # Factor de escala de la pantalla (1.0 a 96 ppp, 1.5 con zoom del 150 %...).
         # Las fuentes en puntos ya escalan solas; esto es para los tamaños fijos en píxeles.
         self.escala = self.winfo_fpixels("1i") / 96
@@ -196,10 +247,12 @@ class App(tk.Tk):
         self._id_topmost = self.after(1500, lambda: self.attributes("-topmost", False))
 
     def destroy(self):
-        # Si se cierra antes de 1,5 s, cancelar la orden pendiente; si no, se ejecutaría
-        # sobre una ventana que ya no existe ("invalid command name ...<lambda>").
-        if getattr(self, "_id_topmost", None):
-            self.after_cancel(self._id_topmost)
+        # Cancelar las órdenes pendientes (quitar el "siempre encima" a los 1,5 s y el redibujado
+        # programado); si no, se ejecutarían sobre una ventana que ya no existe
+        # ("invalid command name ...<lambda>").
+        for nombre in ("_id_topmost", "_id_redibujo"):
+            if getattr(self, nombre, None):
+                self.after_cancel(getattr(self, nombre))
         super().destroy()
 
     def px(self, n: int) -> int:
@@ -234,6 +287,8 @@ class App(tk.Tk):
         if vista:
             self.vista = vista
             self.var_vista.set(vista)
+        # El mismo "ahora" para toda la vista: qué día es hoy y qué eventos ya han pasado.
+        self._momento = ahora()
         # Se destruye y se crea de nuevo el frame entero, no solo sus hijos: el frame guarda
         # la configuración de filas/columnas (columnconfigure/rowconfigure) de la vista anterior,
         # y si se reutilizaba, tras ver Mes (7 columnas) la vista Día ocupaba 1/7 del ancho.
@@ -243,10 +298,24 @@ class App(tk.Tk):
         self.contenido.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         {"tres": self._vista_tres, "dia": self._vista_dia,
          "semana": self._vista_semana, "mes": self._vista_mes}[self.vista]()
+        self._programar_redibujo()
+
+    def _programar_redibujo(self):
+        """Programa un único redibujado para cuando un evento de hoy termine (o a medianoche).
+
+        Así un evento se ve en gris en cuanto pasa, aunque la ventana siga abierta. Mientras
+        espera no consume nada. Sustituye al redibujado que hubiera pendiente.
+        """
+        if self._id_redibujo:
+            self.after_cancel(self._id_redibujo)
+        cambio = modelo.proximo_cambio(self.eventos, self._momento)
+        # +1 s de margen: así, al redibujar, la hora del cambio ya ha llegado seguro.
+        self.ms_hasta_redibujo = max(1000, int((cambio - self._momento).total_seconds() * 1000) + 1000)
+        self._id_redibujo = self.after(self.ms_hasta_redibujo, self.mostrar)
 
     def ir_a_hoy(self):
         """Vuelve a la fecha de hoy sin cambiar de vista."""
-        self.fecha = date.today()
+        self.fecha = ahora().date()
         self.mostrar()
 
     def anterior(self):
@@ -289,7 +358,7 @@ class App(tk.Tk):
     # --- vistas -------------------------------------------------------------
 
     def _vista_tres(self):
-        hoy = date.today()
+        hoy = self._momento.date()
         dias = [self.fecha + timedelta(days=i) for i in range(DIAS_VISTA_TRES)]
         self.etiqueta_periodo.config(text=texto_rango(dias[0], dias[-1]))
         self.contenido.rowconfigure(0, weight=1)
@@ -318,7 +387,7 @@ class App(tk.Tk):
     def _vista_mes(self):
         anio, mes = self.fecha.year, self.fecha.month
         self.etiqueta_periodo.config(text=f"{MESES[mes - 1].capitalize()} {anio}")
-        hoy = date.today()
+        hoy = self._momento.date()
         semanas = calendar.Calendar(firstweekday=0).monthdatescalendar(anio, mes)
         por_dia = modelo.eventos_por_dia(self.eventos, semanas[0][0], semanas[-1][-1])
 
@@ -343,7 +412,7 @@ class App(tk.Tk):
         título, para dejar todo el ancho al texto) o "compacto" (vista Semana: columnas estrechas).
         """
         compacto = modo == "compacto"
-        es_hoy = dia == date.today()
+        es_hoy = dia == self._momento.date()
         fondo = FONDO_HOY if es_hoy else "white"
         panel = tk.Frame(padre, bg=fondo, highlightbackground=BORDE, highlightthickness=1)
 
@@ -376,27 +445,33 @@ class App(tk.Tk):
 
     def _fila_evento(self, padre, e: Evento, dia: date, modo: str) -> tk.Frame:
         color = COLORES_HEX.get(e.color, COLORES_HEX["gris"])
+        # Los eventos que ya han pasado se "apagan": barra de color aclarada y todo el texto en gris.
+        pasado = e.ha_terminado(dia, self._momento)
+        texto = TEXTO_PASADO if pasado else "black"
+        suave = TEXTO_PASADO if pasado else TEXTO_SUAVE
         fila = tk.Frame(padre, bg="white", highlightbackground=BORDE, highlightthickness=1, cursor="hand2")
-        tk.Frame(fila, bg=color, width=self.px(5)).pack(side="left", fill="y")
+        fila.pasado = pasado
+        tk.Frame(fila, bg=aclarar(color) if pasado else color, width=self.px(5)).pack(side="left", fill="y")
         if modo == "compacto":
-            texto = titulo_evento(e, dia) if (e.todo_el_dia or not e.inicio) else f"{e.inicio}\n{titulo_evento(e, dia)}"
-            etiqueta = tk.Label(fila, text=texto, bg="white", anchor="w", font=FUENTE_PEQ, justify="left")
+            texto_fila = titulo_evento(e, dia) if (e.todo_el_dia or not e.inicio) else f"{e.inicio}\n{titulo_evento(e, dia)}"
+            etiqueta = tk.Label(fila, text=texto_fila, bg="white", fg=texto, anchor="w", font=FUENTE_PEQ,
+                                justify="left")
             etiqueta.pack(side="left", fill="x", expand=True, padx=4, pady=2)
             ajustar_al_ancho(etiqueta)
         else:
             if modo == "ancho":
-                tk.Label(fila, text=e.hora_texto(), bg="white", fg=TEXTO_SUAVE, width=12, anchor="w"
+                tk.Label(fila, text=e.hora_texto(), bg="white", fg=suave, width=12, anchor="w"
                          ).pack(side="left", anchor="n", padx=(6, 2), pady=4)
             textos = tk.Frame(fila, bg="white")
             textos.pack(side="left", fill="x", expand=True, padx=(0 if modo == "ancho" else 6, 6), pady=4)
             if modo == "apilado":
-                tk.Label(textos, text=e.hora_texto(), bg="white", fg=TEXTO_SUAVE, font=FUENTE_PEQ, anchor="w"
+                tk.Label(textos, text=e.hora_texto(), bg="white", fg=suave, font=FUENTE_PEQ, anchor="w"
                          ).pack(fill="x")
-            titulo = tk.Label(textos, text=titulo_evento(e, dia), bg="white", anchor="w", justify="left")
+            titulo = tk.Label(textos, text=titulo_evento(e, dia), bg="white", fg=texto, anchor="w", justify="left")
             titulo.pack(fill="x")
             ajustar_al_ancho(titulo)
             if e.notas:
-                notas = tk.Label(textos, text=e.notas, bg="white", fg=TEXTO_SUAVE, font=FUENTE_PEQ,
+                notas = tk.Label(textos, text=e.notas, bg="white", fg=suave, font=FUENTE_PEQ,
                                  anchor="w", justify="left")
                 notas.pack(fill="x")
                 ajustar_al_ancho(notas)
@@ -437,7 +512,11 @@ class App(tk.Tk):
         for e in eventos:
             color = COLORES_HEX.get(e.color, COLORES_HEX["gris"])
             texto = e.titulo if (e.todo_el_dia or not e.inicio) else f"{e.inicio} {e.titulo}"
-            et = tk.Label(celda, text=texto, bg=color, fg="white", anchor="w", font=FUENTE_PEQ, padx=3)
+            if e.ha_terminado(dia, self._momento):
+                fondo_et, texto_et = aclarar(color), TEXTO_PASADO_MES
+            else:
+                fondo_et, texto_et = color, texto_sobre(color)
+            et = tk.Label(celda, text=texto, bg=fondo_et, fg=texto_et, anchor="w", font=FUENTE_PEQ, padx=3)
             et.bind("<Button-1>", lambda _ev, ev=e: self.editar_evento(ev))
             celda.etiquetas.append(et)
         celda.bind("<Configure>", lambda _ev, c=celda: self._repartir_celda(c), add="+")
@@ -518,7 +597,7 @@ class FormularioEvento(tk.Toplevel):
         self.v_inicio = tk.StringVar(value=evento.inicio or "")
         self.v_fin = tk.StringVar(value=evento.fin or "")
         self.v_color = tk.StringVar(value=evento.color)
-        self.v_anual = tk.BooleanVar(value=evento.anual)
+        self.v_repetir = tk.StringVar(value=REPETIR_TEXTOS.get(evento.repetir, REPETIR_TEXTOS["no"]))
         self.v_mostrar_edad = tk.BooleanVar(value=evento.mostrar_edad)
         self.v_notas = tk.StringVar(value=evento.notas)
 
@@ -542,13 +621,15 @@ class FormularioEvento(tk.Toplevel):
         self.e_inicio.pack(side="left")
         ttk.Label(horas, text=" a ").pack(side="left")
         self.e_fin.pack(side="left")
-        ttk.Label(horas, text="  (HH:MM)", foreground=TEXTO_SUAVE).pack(side="left")
+        ttk.Label(horas, text="  (HH:MM; el fin es opcional)", foreground=TEXTO_SUAVE).pack(side="left")
         fila(3, "Horario", horas)
 
         fila(4, "Color", ttk.Combobox(cuerpo, textvariable=self.v_color, values=modelo.COLORES, state="readonly", width=10))
-        ttk.Checkbutton(cuerpo, text="Se repite cada año (cumpleaños, aniversarios)", variable=self.v_anual,
-                        command=self._alternar_edad).grid(row=5, column=1, sticky="w", pady=3)
-        # Desmárcalo si no sabes el año de nacimiento: la edad saldría mal.
+        # Semanal: el mismo día de la semana que la fecha; mensual: el mismo día del mes (o el último).
+        self.c_repetir = fila(5, "Repetir", ttk.Combobox(cuerpo, textvariable=self.v_repetir, state="readonly",
+                                                         values=list(REPETIR_TEXTOS.values()), width=12))
+        self.c_repetir.bind("<<ComboboxSelected>>", lambda _e: self._alternar_edad())
+        # Solo con "Cada año". Desmárcalo si no sabes el año de nacimiento: la edad saldría mal.
         self.c_mostrar_edad = ttk.Checkbutton(
             cuerpo, text="Mostrar la edad (años desde la fecha)", variable=self.v_mostrar_edad)
         self.c_mostrar_edad.grid(row=6, column=1, sticky="w", padx=(20, 0), pady=(0, 3))
@@ -577,7 +658,12 @@ class FormularioEvento(tk.Toplevel):
         self.e_fin.config(state=estado)
 
     def _alternar_edad(self):
-        self.c_mostrar_edad.config(state="normal" if self.v_anual.get() else "disabled")
+        anual = self.v_repetir.get() == REPETIR_TEXTOS["anual"]
+        self.c_mostrar_edad.config(state="normal" if anual else "disabled")
+
+    def _clave_repetir(self) -> str:
+        """Texto del desplegable ("Cada mes") -> valor del JSON ("mensual")."""
+        return {texto: clave for clave, texto in REPETIR_TEXTOS.items()}[self.v_repetir.get()]
 
     def _guardar(self):
         todo_el_dia = self.v_todo_el_dia.get()
@@ -588,7 +674,7 @@ class FormularioEvento(tk.Toplevel):
             inicio=None if todo_el_dia else (self.v_inicio.get().strip() or None),
             fin=None if todo_el_dia else (self.v_fin.get().strip() or None),
             color=self.v_color.get(),
-            anual=self.v_anual.get(),
+            repetir=self._clave_repetir(),
             notas=self.v_notas.get().strip(),
             mostrar_edad=self.v_mostrar_edad.get(),
         )

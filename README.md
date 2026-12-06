@@ -8,12 +8,16 @@ what's on the next few days, this week and this month. Think *sticky notes with 
 - Pure Python, standard library only (`tkinter`). No installs, no accounts, no sync.
 - Opens in about 0.3 s and uses about 16 MB of RAM (Task Manager, Windows 11, Python 3.13).
   Exits when you close the window: zero background usage for the rest of the day.
-- Events have a title, a date, an optional time range, a colour and a *repeats every year*
-  flag for birthdays and anniversaries (optionally showing the age). No alarms, no
-  notifications, by design.
+- Events have a title, a date, an optional start time (the end time is optional too), one of
+  ten colours and an optional repeat: daily, weekly, monthly or yearly. Yearly events, such as
+  birthdays, can show the age; a monthly event on the 31st falls on the last day of shorter
+  months. No alarms, no notifications, by design.
+- Past events are greyed out, today's included as soon as they end (the view updates itself
+  if the window stays open).
 - Data lives in a readable `eventos.json` next to the script. Back it up by copying one file.
   If the file gets damaged (e.g. a bad manual edit), the app tells you what is wrong (which
-  event, or the line for a syntax error) and doesn't touch the file.
+  event, or the line for a syntax error) and doesn't touch the file. Files from older versions
+  are read as they are and saved in the current format.
 
 The UI is in Spanish.
 
@@ -52,7 +56,8 @@ On first run `eventos.json` is created automatically. To start with sample data:
 cp eventos.ejemplo.json eventos.json
 ```
 
-The sample events are around 16–28 November 2026, so navigate there to see them.
+The sample events are around 16–28 November 2026 (plus a weekly and a monthly one that keep
+repeating), so navigate there to see them.
 
 ## Launch at Windows startup
 
@@ -72,10 +77,12 @@ interpreter you ran the installer with. In Task Manager's *Startup apps* it is l
 python -m unittest -v
 ```
 
-`test_modelo.py` covers the data layer. `test_gui.py` drives the real window: every view,
-navigation, the event form, and edge cases (20 events in a day, very long titles and words,
-minimum window size, damaged `eventos.json`, times typed as `9:00`). It skips itself when no display is available. GitHub Actions runs both
-on Windows and Ubuntu.
+`test_modelo.py` covers the data layer: repeats (including the 31st in shorter months and
+29 February), reading files from older versions and damaged ones. `test_gui.py` drives the
+real window: every view, navigation, the event form, past events turning grey (with a
+simulated clock) and edge cases (20 events in a day, very long titles and words, minimum
+window size, damaged `eventos.json`, times typed as `9:00`). It skips itself when no display
+is available. GitHub Actions runs both on Windows and Ubuntu.
 
 ## Project layout
 
