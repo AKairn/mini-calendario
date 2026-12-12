@@ -7,13 +7,21 @@ Extensión .pyw para que en Windows se abra sin consola al ejecutarlo con python
 from __future__ import annotations
 
 import calendar
+import platform
 import sys
 import tkinter as tk
+import webbrowser
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from tkinter import messagebox, ttk
 
 import modelo
 from modelo import Evento
+
+# Versión de la app: se cambia en cada versión nueva (PROYECTO.md §7). Sale en el título de la
+# ventana y en «Acerca de». No confundir con modelo.VERSION_FORMATO (la del formato de eventos.json).
+VERSION = "0.3.3"
+REPO_URL = "https://github.com/AKairn/mini-calendario"
 
 # --- constantes de presentación ---------------------------------------------
 
@@ -59,6 +67,16 @@ VISTAS = {"tres": "3 días", "dia": "Día", "semana": "Semana", "mes": "Mes"}
 # Valor de "repetir" en el JSON -> texto del desplegable del formulario (mismo orden que modelo.REPETICIONES).
 REPETIR_TEXTOS = {"no": "No", "diaria": "Cada día", "semanal": "Cada semana",
                   "mensual": "Cada mes", "anual": "Cada año"}
+
+# Atajos de teclado tal como se explican en «Acerca de» (los enlaza App.__init__).
+ATAJOS_TEXTO = [
+    ("← →", "Día, semana o mes anterior / siguiente"),
+    ("h", "Hoy"),
+    ("1 2 3 4", "Vistas 3 días, Día, Semana y Mes"),
+    ("n", "Nuevo evento"),
+    ("F1", "Esta ventana"),
+    ("Esc", "Cerrar"),
+]
 
 
 def ahora() -> datetime:
@@ -221,22 +239,37 @@ class App(tk.Tk):
         self.vista = "tres"
         self._id_redibujo = None       # redibujado programado con after() (ver _programar_redibujo())
         self.ms_hasta_redibujo = None
+        self._cambio = None            # momento para el que está programado ese redibujado
         # Factor de escala de la pantalla (1.0 a 96 ppp, 1.5 con zoom del 150 %...).
         # Las fuentes en puntos ya escalan solas; esto es para los tamaños fijos en píxeles.
         self.escala = self.winfo_fpixels("1i") / 96
 
-        self.title("Mini calendario")
+        self.title(f"Mini calendario {VERSION}")
         self.geometry(f"{self.px(820)}x{self.px(560)}")
         self.minsize(self.px(640), self.px(420))
         self.configure(bg=FONDO)
         self.option_add("*Font", FUENTE)
-        self.bind("<Escape>", lambda _e: self.destroy())
-        self.bind("<Left>", lambda _e: self.anterior())
-        self.bind("<Right>", lambda _e: self.siguiente())
-        self.bind("<n>", lambda _e: self.nuevo_evento())
+        # Atajos de teclado (se explican en «Acerca de», ver ATAJOS_TEXTO). Se guardan en
+        # self.atajos para que los tests puedan comprobar qué hace cada uno.
+        self.atajos = {
+            "<Escape>": self.destroy,
+            "<Left>": self.anterior,
+            "<Right>": self.siguiente,
+            "<n>": self.nuevo_evento,
+            "<h>": self.ir_a_hoy,
+            "<F1>": self.acerca_de,
+        }
+        for i, clave in enumerate(VISTAS, start=1):     # 1 = 3 días, 2 = Día, 3 = Semana, 4 = Mes
+            self.atajos[f"<Key-{i}>"] = lambda c=clave: self.mostrar(c)
+        for secuencia, accion in self.atajos.items():
+            self.bind(secuencia, lambda _e, a=accion: a())
         # Rueda del ratón: Windows/macOS usan <MouseWheel>; Linux, los botones 4 y 5.
         for secuencia in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.bind_all(secuencia, self._rueda)
+        # Al volver a la ventana (recibe el foco o entra el ratón), redibujar si el redibujado
+        # programado ya debería haber ocurrido: por si llega tarde, p. ej. con el PC suspendido.
+        for secuencia in ("<FocusIn>", "<Enter>"):
+            self.bind(secuencia, self._al_volver, add="+")
 
         self._construir_barra()
         self.contenido: tk.Frame | None = None   # lo crea mostrar()
@@ -269,6 +302,8 @@ class App(tk.Tk):
         ttk.Button(barra, text="▶", width=3, command=self.siguiente).pack(side="left", padx=(2, 8))
         ttk.Button(barra, text="Hoy", command=self.ir_a_hoy).pack(side="left")
 
+        # side="right" coloca de derecha a izquierda: "?" queda en el extremo derecho.
+        ttk.Button(barra, text="?", width=2, command=self.acerca_de).pack(side="right", padx=(6, 0))
         ttk.Button(barra, text="+ Nuevo", command=self.nuevo_evento).pack(side="right")
         self.var_vista = tk.StringVar(value=self.vista)
         # side="right" coloca de derecha a izquierda, por eso se recorren al revés.
@@ -308,10 +343,35 @@ class App(tk.Tk):
         """
         if self._id_redibujo:
             self.after_cancel(self._id_redibujo)
-        cambio = modelo.proximo_cambio(self.eventos, self._momento)
+        self._cambio = modelo.proximo_cambio(self.eventos, self._momento)
         # +1 s de margen: así, al redibujar, la hora del cambio ya ha llegado seguro.
-        self.ms_hasta_redibujo = max(1000, int((cambio - self._momento).total_seconds() * 1000) + 1000)
-        self._id_redibujo = self.after(self.ms_hasta_redibujo, self.mostrar)
+        self.ms_hasta_redibujo = max(1000, int((self._cambio - self._momento).total_seconds() * 1000) + 1000)
+        self._id_redibujo = self.after(self.ms_hasta_redibujo, self._al_llegar_el_cambio)
+
+    def _al_llegar_el_cambio(self):
+        """El redibujado programado: un evento de hoy acaba de terminar o ha cambiado el día.
+
+        Si ha cambiado el día (medianoche, o el PC estaba suspendido) y la vista estaba en el que
+        era hoy, pasa al nuevo hoy: si no, la vista 3 días quedaría en "Ayer | Hoy | Mañana". Si
+        se había navegado a otra fecha, se queda en ella.
+        """
+        anterior = self._momento.date()
+        nuevo = ahora().date()
+        if nuevo != anterior and self.fecha == anterior:
+            self.fecha = nuevo
+        self.mostrar()
+
+    def _al_volver(self, _ev=None):
+        """Al volver a la ventana: si el redibujado programado ya debería haber ocurrido, se hace ya.
+
+        Solo compara dos horas, así que no importa que <Enter> llegue a menudo. El redibujado se
+        hace con after_idle, fuera del evento, porque destruye y crea widgets.
+        """
+        if self._cambio is not None and ahora() >= self._cambio:
+            self._cambio = None          # que otro <FocusIn>/<Enter> no lo vuelva a pedir
+            if self._id_redibujo:
+                self.after_cancel(self._id_redibujo)
+            self._id_redibujo = self.after_idle(self._al_llegar_el_cambio)
 
     def ir_a_hoy(self):
         """Vuelve a la fecha de hoy sin cambiar de vista."""
@@ -569,11 +629,22 @@ class App(tk.Tk):
         self._persistir()
 
     def _persistir(self):
+        # Antes del primer cambio de cada día, una copia de cómo estaban los datos (modelo.copia_del_dia).
+        # Si la copia falla, se avisa pero el cambio se guarda igual.
+        try:
+            modelo.copia_del_dia(self.ruta, ahora().date())
+        except OSError as err:
+            messagebox.showwarning("Copia de seguridad",
+                                   f"No se pudo hacer la copia de hoy en {modelo.carpeta_copias(self.ruta)}:\n"
+                                   f"{err}\n\nEl cambio se guarda igualmente.", parent=self)
         try:
             modelo.guardar(self.eventos, self.ruta)
         except OSError as err:
             messagebox.showerror("Error al guardar", f"No se pudo escribir {self.ruta}:\n{err}", parent=self)
         self.mostrar()
+
+    def acerca_de(self):
+        return VentanaAcercaDe(self)
 
 
 # --- formulario ---------------------------------------------------------------
@@ -639,6 +710,9 @@ class FormularioEvento(tk.Toplevel):
         botones.grid(row=8, column=0, columnspan=2, sticky="e", pady=(12, 0))
         if not es_nuevo:
             ttk.Button(botones, text="Borrar", command=self._borrar).pack(side="left", padx=(0, 16))
+            # Crea un evento con lo que haya en el formulario y deja el original como estaba.
+            ttk.Button(botones, text="Guardar como nuevo",
+                       command=lambda: self._guardar(como_nuevo=True)).pack(side="left", padx=(0, 4))
         ttk.Button(botones, text="Cancelar", command=self.destroy).pack(side="left", padx=4)
         ttk.Button(botones, text="Guardar", command=self._guardar).pack(side="left")
 
@@ -665,7 +739,9 @@ class FormularioEvento(tk.Toplevel):
         """Texto del desplegable ("Cada mes") -> valor del JSON ("mensual")."""
         return {texto: clave for clave, texto in REPETIR_TEXTOS.items()}[self.v_repetir.get()]
 
-    def _guardar(self):
+    def _guardar(self, como_nuevo: bool = False):
+        """Guarda los cambios en el evento. Con como_nuevo=True (solo al editar), añade un evento
+        nuevo con los datos del formulario y el original no cambia."""
         todo_el_dia = self.v_todo_el_dia.get()
         candidato = Evento(
             titulo=self.v_titulo.get().strip(),
@@ -684,15 +760,74 @@ class FormularioEvento(tk.Toplevel):
             messagebox.showwarning("Revisa el evento", str(err), parent=self)
             return
         # validar() ya ha normalizado fecha y horas ("9:00" -> "09:00").
-        # Copiamos los campos al evento original: la lista de la app guarda la misma referencia.
-        self.evento.__dict__.update(candidato.__dict__)
-        self.app.guardar_evento(self.evento, self.es_nuevo)
+        if como_nuevo:
+            self.app.guardar_evento(candidato, es_nuevo=True)
+        else:
+            # Copiamos los campos al evento original: la lista de la app guarda la misma referencia.
+            self.evento.__dict__.update(candidato.__dict__)
+            self.app.guardar_evento(self.evento, self.es_nuevo)
         self.destroy()
 
     def _borrar(self):
         if messagebox.askyesno("Borrar", f"¿Borrar «{self.evento.titulo}»?", parent=self):
             self.app.borrar_evento(self.evento)
             self.destroy()
+
+
+# --- acerca de ------------------------------------------------------------------
+
+class VentanaAcercaDe(tk.Toplevel):
+    """Versión, enlace al repo, dónde están los datos y las copias, atajos, licencia y versiones
+    de Python y Tk (para saber qué falla si algo va mal en otro ordenador). Se abre con "?" o F1."""
+
+    def __init__(self, app: App):
+        super().__init__(app)
+        self.title("Acerca de Mini calendario")
+        self.resizable(False, False)
+        self.transient(app)
+        self.configure(bg=FONDO)
+
+        cuerpo = ttk.Frame(self, padding=14)
+        cuerpo.pack(fill="both", expand=True)
+        ttk.Label(cuerpo, text=f"Mini calendario {VERSION}", font=FUENTE_TITULO).pack(anchor="w")
+        self.enlace = ttk.Label(cuerpo, text=REPO_URL, foreground="#1a5fb4", cursor="hand2",
+                                font=(*FUENTE, "underline"))
+        self.enlace.pack(anchor="w", pady=(2, 12))
+        self.enlace.bind("<Button-1>", lambda _e: webbrowser.open(REPO_URL))
+
+        # Las rutas van en campos de solo lectura: así se pueden seleccionar y copiar.
+        ruta = Path(app.ruta).resolve()
+        self._ruta(cuerpo, "Tus datos (para una copia de seguridad, copia este fichero):", ruta)
+        self._ruta(cuerpo, f"Copias automáticas (antes del primer cambio de cada día; las "
+                           f"{modelo.COPIAS_A_CONSERVAR} últimas):", modelo.carpeta_copias(ruta))
+
+        ttk.Label(cuerpo, text="Atajos de teclado", font=FUENTE_CABECERA).pack(anchor="w", pady=(10, 2))
+        tabla = ttk.Frame(cuerpo)
+        tabla.pack(anchor="w")
+        for fila, (tecla, accion) in enumerate(ATAJOS_TEXTO):
+            ttk.Label(tabla, text=tecla, font=FUENTE_CABECERA).grid(row=fila, column=0, sticky="w", padx=(0, 12))
+            ttk.Label(tabla, text=accion).grid(row=fila, column=1, sticky="w")
+
+        tk_version = app.tk.call("package", "provide", "Tk")
+        ttk.Label(cuerpo, text=f"Licencia MIT  ·  Python {platform.python_version()}  ·  Tk {tk_version}",
+                  foreground=TEXTO_SUAVE).pack(anchor="w", pady=(12, 0))
+        ttk.Button(cuerpo, text="Cerrar", command=self.destroy).pack(anchor="e", pady=(10, 0))
+
+        self.update_idletasks()
+        self.geometry(f"+{app.winfo_rootx() + app.px(80)}+{app.winfo_rooty() + app.px(60)}")
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.bind("<F1>", lambda _e: self.destroy())
+        self.focus_set()
+        self.grab_set()
+
+    @staticmethod
+    def _ruta(padre, explicacion: str, ruta: Path) -> None:
+        ttk.Label(padre, text=explicacion).pack(anchor="w")
+        texto = str(ruta)
+        campo = ttk.Entry(padre, width=max(40, min(70, len(texto) + 2)))
+        campo.insert(0, texto)
+        campo.configure(state="readonly")
+        campo.pack(anchor="w", fill="x", pady=(2, 6))
 
 
 def avisar_error_datos(ruta, err: Exception) -> None:

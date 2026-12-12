@@ -13,8 +13,9 @@ what's on the next few days, this week and this month. Think *sticky notes with 
   birthdays, can show the age; a monthly event on the 31st falls on the last day of shorter
   months. No alarms, no notifications, by design.
 - Past events are greyed out, today's included as soon as they end (the view updates itself
-  if the window stays open).
+  if the window stays open, and moves on to the new day after midnight or when the PC wakes up).
 - Data lives in a readable `eventos.json` next to the script. Back it up by copying one file.
+  Before the first change of each day, a copy is also saved in `copias/` (the last 7 are kept).
   If the file gets damaged (e.g. a bad manual edit), the app tells you what is wrong (which
   event, or the line for a syntax error) and doesn't touch the file. Files from older versions
   are read as they are and saved in the current format.
@@ -34,7 +35,10 @@ The UI is in Spanish.
 
 - ◀ ▶ or the arrow keys move one day (3 días, Día), one week or one month. **Hoy** jumps back to
   today without leaving the current view.
-- Click any event to edit or delete it. `+ Nuevo` (or the `n` key) adds one. `Esc` closes the app.
+- Click any event to edit or delete it, or to save it as a new one with your changes (*Guardar
+  como nuevo*). `+ Nuevo` (or the `n` key) adds one. `Esc` closes the app.
+- `h` jumps to today and `1`–`4` switch views. `F1` (or the `?` button) shows the version, where
+  your data and its copies are, and all the keyboard shortcuts.
 - Long days scroll with the mouse wheel. Long titles wrap to the column width, except in the
   month view, where each event takes one line and is cut off.
 
@@ -53,7 +57,7 @@ python calendario.pyw
 On first run `eventos.json` is created automatically. To start with sample data:
 
 ```bash
-cp eventos.ejemplo.json eventos.json
+cp eventos.ejemplo.json eventos.json   # replaces your own eventos.json if you already have one
 ```
 
 The sample events are around 16–28 November 2026 (plus a weekly and a monthly one that keep
@@ -80,9 +84,10 @@ python -m unittest -v
 `test_modelo.py` covers the data layer: repeats (including the 31st in shorter months and
 29 February), reading files from older versions and damaged ones. `test_gui.py` drives the
 real window: every view, navigation, the event form, past events turning grey (with a
-simulated clock) and edge cases (20 events in a day, very long titles and words, minimum
-window size, damaged `eventos.json`, times typed as `9:00`). It skips itself when no display
-is available. GitHub Actions runs both on Windows and Ubuntu.
+simulated clock), the window left open past midnight, the daily copies and edge cases (20
+events in a day, very long titles and words, minimum window size, damaged `eventos.json`, times
+typed as `9:00`). It skips itself when no display is available. GitHub Actions runs both on
+Windows and Ubuntu.
 
 ## Project layout
 

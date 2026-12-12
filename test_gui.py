@@ -6,6 +6,7 @@ Ejecutar con:  python -m unittest -v
 """
 
 import importlib.util
+import platform
 import shutil
 import tempfile
 import unittest
@@ -96,6 +97,24 @@ class TestGUI(unittest.TestCase):
         reloj = [momento]
         self.cal.ahora = lambda: reloj[0]
         return reloj
+
+    def _ejecutar_redibujo_programado(self):
+        """Ejecuta ya lo que after() tiene programado para el redibujado (lo mismo que hará Tk a esa hora)."""
+        pendientes = self.app.tk.splitlist(self.app.tk.call("after", "info"))
+        self.assertIn(self.app._id_redibujo, pendientes, "no hay redibujado programado")
+        script = self.app.tk.splitlist(self.app.tk.call("after", "info", self.app._id_redibujo))[0]
+        self.app.tk.call(script)
+        self.app.update()
+
+    def _textos_ventana(self, ventana):
+        """Textos de las etiquetas (tk y ttk) y de los campos de una ventana."""
+        textos = []
+        for w in _todos(ventana):
+            if w.winfo_class() in ("Label", "TLabel"):
+                textos.append(str(w.cget("text")))
+            elif w.winfo_class() == "TEntry":
+                textos.append(w.get())
+        return textos
 
     def _filas_por_titulo(self, titulos):
         """{titulo: fila} de las filas de evento visibles (3 días, Día y Semana)."""
@@ -392,14 +411,65 @@ class TestGUI(unittest.TestCase):
         self.assertFalse(self._filas_por_titulo(["Dentista"])["Dentista"].pasado)
         # Lo que hará after() a esa hora:
         reloj[0] = datetime.combine(self.hoy, time(10, 30, 1))
-        self.app.mostrar(); self.app.update()
+        self._ejecutar_redibujo_programado()
         self.assertTrue(self._filas_por_titulo(["Dentista"])["Dentista"].pasado)
+        self.assertEqual(self.app.fecha, self.hoy, "un evento que termina no cambia la fecha de la vista")
         pendientes = self.app.tk.splitlist(self.app.tk.call("after", "info"))
         self.assertNotIn(primero, pendientes, "el redibujado anterior debe cancelarse")
         self.assertIn(self.app._id_redibujo, pendientes)
         # No queda nada más hoy: el siguiente es a medianoche.
         hasta_medianoche = datetime.combine(self.hoy + timedelta(days=1), time()) - reloj[0]
         self.assertEqual(self.app.ms_hasta_redibujo, int(hasta_medianoche.total_seconds() * 1000) + 1000)
+
+    def test_cambio_de_dia_con_la_ventana_abierta(self):
+        # v0.3.3: antes, pasada la medianoche (o al volver de una suspensión), la vista seguía en
+        # el día anterior: en 3 días salía "Ayer | Hoy | Mañana".
+        dia = date(2027, 1, 31)                       # último día del mes: en Mes cambia el mes
+        siguiente = dia + timedelta(days=1)
+        reloj = self._simular_ahora(datetime.combine(dia, time(23, 59, 30)))
+        for vista, periodo in (("tres", self.cal.texto_rango(siguiente, siguiente + timedelta(days=2))),
+                               ("dia", "Lunes 1 de febrero de 2027"),
+                               ("mes", "Febrero 2027")):
+            reloj[0] = datetime.combine(dia, time(23, 59, 30))
+            self.app.fecha = dia
+            self._mostrar(vista)
+            self.assertEqual(self.app.ms_hasta_redibujo, 31_000, vista)   # medianoche + 1 s
+            reloj[0] = datetime.combine(siguiente, time(0, 0, 1))
+            self._ejecutar_redibujo_programado()
+            self.assertEqual(self.app.fecha, siguiente, vista)
+            self.assertEqual(self.app.etiqueta_periodo.cget("text"), periodo, vista)
+        self._mostrar("tres")
+        self.assertEqual([self._textos(p)[0] for p in self._paneles()], ["Hoy", "Mañana", "Pasado mañana"])
+        # Si se había ido a otra fecha, se queda en ella.
+        otra = dia + timedelta(days=10)
+        reloj[0] = datetime.combine(dia, time(23, 59, 30))
+        self.app.fecha = otra
+        self._mostrar("tres")
+        reloj[0] = datetime.combine(siguiente, time(0, 0, 1))
+        self._ejecutar_redibujo_programado()
+        self.assertEqual(self.app.fecha, otra)
+
+    def test_al_volver_a_la_ventana_redibuja_si_el_redibujado_llega_tarde(self):
+        # v0.3.3: por si el after() programado llega tarde (PC suspendido), al recibir el foco o
+        # entrar el ratón se comprueba la hora y, si ya tocaba, se redibuja.
+        self.assertTrue(self.app.bind("<FocusIn>") and self.app.bind("<Enter>"))
+        dia = date(2027, 3, 10)
+        reloj = self._simular_ahora(datetime.combine(dia, time(22, 0)))
+        self.app.fecha = dia
+        self._mostrar("tres")
+        programado = self.app._id_redibujo
+        self.app._al_volver(); self.app.update()          # aún no toca: no cambia nada
+        self.assertEqual(self.app._id_redibujo, programado)
+        self.assertEqual(self.app.fecha, dia)
+        reloj[0] = datetime.combine(dia + timedelta(days=1), time(7, 30))   # 9 h y media después
+        self.app._al_volver()
+        self.app._al_volver()                              # un segundo evento no pide otro redibujado
+        self.app.update()
+        self.assertEqual(self.app.fecha, dia + timedelta(days=1))
+        self.assertEqual([self._textos(p)[0] for p in self._paneles()], ["Hoy", "Mañana", "Pasado mañana"])
+        pendientes = self.app.tk.splitlist(self.app.tk.call("after", "info"))
+        self.assertNotIn(programado, pendientes, "el redibujado atrasado debe cancelarse")
+        self.assertIn(self.app._id_redibujo, pendientes, "y programarse el siguiente")
 
     def test_colores_y_texto_legible_en_mes(self):
         # v0.3.2: cuatro colores más y, en Mes, texto blanco u oscuro según cuál se lea mejor.
@@ -447,6 +517,94 @@ class TestGUI(unittest.TestCase):
 
         self.app.borrar_evento(evento); self.app.update()
         self.assertNotIn("Prueba editada", [e.titulo for e in modelo.cargar(self.ruta)])
+
+    def test_guardar_como_nuevo(self):
+        # v0.3.3: botón en el formulario de edición que crea otro evento y deja el original igual.
+        self.app.nuevo_evento(self.hoy)
+        form = self._formulario()
+        nombres = [w.cget("text") for w in _todos(form) if w.winfo_class() == "TButton"]
+        self.assertNotIn("Guardar como nuevo", nombres, "al crear un evento no tiene sentido")
+        form.destroy()
+
+        original = next(e for e in self.app.eventos if e.titulo == "Dentista")
+        self.app.editar_evento(original)
+        form = self._formulario()
+        form.v_fecha.set("2026-11-23")
+        form.v_inicio.set("9:00"); form.v_fin.set("9:30")
+        boton = next(w for w in _todos(form) if w.winfo_class() == "TButton" and w.cget("text") == "Guardar como nuevo")
+        boton.invoke(); self.app.update()
+        dentistas = sorted((e.fecha, e.inicio, e.fin) for e in modelo.cargar(self.ruta) if e.titulo == "Dentista")
+        self.assertEqual(dentistas, [("2026-11-16", "10:00", "10:30"), ("2026-11-23", "09:00", "09:30")])
+        self.assertEqual((original.fecha, original.inicio), ("2026-11-16", "10:00"))
+        self.assertEqual(len([e for e in self.app.eventos if e.titulo == "Dentista"]), 2)
+
+    def test_copia_antes_del_primer_cambio_del_dia(self):
+        # v0.3.3: al guardar, antes se copia eventos.json en copias/ (una vez al día).
+        antes = self.ruta.read_text(encoding="utf-8")
+        hoy = date(2027, 5, 3)
+        self._simular_ahora(datetime.combine(hoy, time(9, 0)))
+        self.app.eventos.append(Evento("Primero", hoy.isoformat()))
+        self.app._persistir()
+        self.app.eventos.append(Evento("Segundo", hoy.isoformat()))
+        self.app._persistir()
+        copias = list((Path(self.tmp) / "copias").iterdir())
+        self.assertEqual([c.name for c in copias], ["eventos-2027-05-03.json"])
+        self.assertEqual(copias[0].read_text(encoding="utf-8"), antes, "la copia es de antes del primer cambio")
+        self.assertIn("Segundo", [e.titulo for e in modelo.cargar(self.ruta)])
+
+    def test_si_la_copia_falla_avisa_y_guarda_igual(self):
+        import tkinter.messagebox as mb
+        (Path(self.tmp) / "copias").write_text("un fichero donde debería ir la carpeta", encoding="utf-8")
+        avisos = []
+        original = mb.showwarning
+        mb.showwarning = lambda *a, **k: avisos.append(a)
+        try:
+            self.app.eventos.append(Evento("Se guarda", self.hoy.isoformat()))
+            self.app._persistir()
+        finally:
+            mb.showwarning = original
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("Se guarda", [e.titulo for e in modelo.cargar(self.ruta)])
+
+    def test_version_en_el_titulo(self):
+        # v0.3.3
+        self.assertRegex(self.cal.VERSION, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(self.app.title(), f"Mini calendario {self.cal.VERSION}")
+
+    def test_acerca_de(self):
+        # v0.3.3: se abre con el botón "?" de la barra superior y con F1.
+        barra = self.app.etiqueta_periodo.master
+        boton = [w for w in barra.winfo_children() if w.winfo_class() == "TButton" and w.cget("text") == "?"]
+        self.assertEqual(len(boton), 1)
+        self.assertTrue(self.app.bind("<F1>"))
+        for abrir in (boton[0].invoke, self.app.atajos["<F1>"]):
+            abrir(); self.app.update()
+            ventanas = [w for w in self.app.winfo_children() if isinstance(w, self.cal.VentanaAcercaDe)]
+            self.assertEqual(len(ventanas), 1)
+            textos = "\n".join(self._textos_ventana(ventanas[0]))
+            for dato in (f"Mini calendario {self.cal.VERSION}", self.cal.REPO_URL, str(self.ruta.resolve()),
+                         str(modelo.carpeta_copias(self.ruta.resolve())), "MIT",
+                         f"Python {platform.python_version()}",
+                         f"Tk {self.app.tk.call('package', 'provide', 'Tk')}"):
+                self.assertIn(dato, textos)
+            for tecla, accion in self.cal.ATAJOS_TEXTO:
+                self.assertIn(tecla, textos)
+                self.assertIn(accion, textos)
+            ventanas[0].destroy(); self.app.update()
+
+    def test_atajos_de_teclado(self):
+        # v0.3.3: h = Hoy; 1-4 = las cuatro vistas (además de los que ya había).
+        for secuencia in ("<Escape>", "<Left>", "<Right>", "<n>", "<h>", "<F1>",
+                          "<Key-1>", "<Key-2>", "<Key-3>", "<Key-4>"):
+            self.assertIn(secuencia, self.app.atajos)
+            self.assertTrue(self.app.bind(secuencia), f"{secuencia} sin enlazar")
+        for i, vista in enumerate(self.cal.VISTAS, start=1):
+            self.app.atajos[f"<Key-{i}>"](); self.app.update()
+            self.assertEqual((self.app.vista, self.app.var_vista.get()), (vista, vista))
+        self.app.atajos["<Right>"](); self.app.atajos["<Right>"](); self.app.update()
+        self.assertNotEqual(self.app.fecha, self.hoy)
+        self.app.atajos["<h>"](); self.app.update()
+        self.assertEqual((self.app.fecha, self.app.vista), (self.hoy, "mes"))
 
     def test_evento_invalido_no_se_guarda(self):
         import tkinter.messagebox as mb

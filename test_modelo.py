@@ -3,11 +3,13 @@
 import codecs
 import tempfile
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import modelo
 from modelo import Evento
+
+AQUI = Path(__file__).parent
 
 
 class TestEvento(unittest.TestCase):
@@ -271,6 +273,62 @@ class TestPersistencia(unittest.TestCase):
                 modelo.cargar(self.ruta)
             self.assertIn(se_espera, str(ctx.exception), contenido)
             self.assertEqual(self.ruta.read_text(encoding="utf-8"), contenido, "cargar() no debe tocar el fichero")
+
+
+class TestCopias(unittest.TestCase):
+    """v0.3.3: copia automática antes del primer cambio de cada día (modelo.copia_del_dia)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ruta = Path(self.tmp.name) / "eventos.json"
+        self.carpeta = Path(self.tmp.name) / "copias"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_sin_fichero_no_hace_nada(self):
+        self.assertIsNone(modelo.copia_del_dia(self.ruta, date(2026, 12, 6)))
+        self.assertFalse(self.carpeta.exists())
+
+    def test_una_copia_al_dia_con_los_datos_de_antes_del_primer_cambio(self):
+        self.ruta.write_text('{"eventos": ["por la mañana"]}', encoding="utf-8")
+        copia = modelo.copia_del_dia(self.ruta, date(2026, 12, 6))
+        self.assertEqual(copia, self.carpeta / "eventos-2026-12-06.json")
+        self.assertEqual(modelo.carpeta_copias(self.ruta), self.carpeta)
+        # Más cambios el mismo día: la copia sigue siendo la de antes del primero.
+        self.ruta.write_text('{"eventos": ["por la tarde"]}', encoding="utf-8")
+        self.assertIsNone(modelo.copia_del_dia(self.ruta, date(2026, 12, 6)))
+        self.assertIn("por la mañana", copia.read_text(encoding="utf-8"))
+        # Otro día, otra copia.
+        self.assertIsNotNone(modelo.copia_del_dia(self.ruta, date(2026, 12, 7)))
+        self.assertIn("por la tarde", (self.carpeta / "eventos-2026-12-07.json").read_text(encoding="utf-8"))
+
+    def test_conserva_las_ultimas_y_no_toca_otros_ficheros(self):
+        self.ruta.write_text('{"eventos": []}', encoding="utf-8")
+        self.carpeta.mkdir()
+        mio = self.carpeta / "eventos-antes-de-reorganizar.json"   # no sigue el patrón: no se borra
+        mio.write_text("{}", encoding="utf-8")
+        # 10 días con cambios (no seguidos: cuenta los días en que cambió algo).
+        dias = [date(2026, 12, 1) + timedelta(days=3 * i) for i in range(10)]
+        for dia in dias:
+            modelo.copia_del_dia(self.ruta, dia)
+        copias = sorted(p.name for p in self.carpeta.glob("eventos-????-??-??.json"))
+        self.assertEqual(copias, [f"eventos-{d.isoformat()}.json" for d in dias[-modelo.COPIAS_A_CONSERVAR:]])
+        self.assertTrue(mio.exists())
+
+
+class TestFicherosDelRepo(unittest.TestCase):
+    def test_datos_de_ejemplo(self):
+        # v0.3.3: los datos de ejemplo (y las capturas del README) enseñan los 10 colores y un
+        # evento con hora de inicio y sin hora de fin.
+        eventos = modelo.cargar(AQUI / "eventos.ejemplo.json")
+        self.assertEqual({e.color for e in eventos}, set(modelo.COLORES))
+        self.assertTrue(any(not e.todo_el_dia and e.inicio and not e.fin for e in eventos))
+
+    def test_gitignore_deja_fuera_los_datos_personales(self):
+        lineas = (AQUI / ".gitignore").read_text(encoding="utf-8").splitlines()
+        for ruta in ("eventos.json", "eventos.json.tmp", f"{modelo.CARPETA_COPIAS}/", "PROYECTO.md"):
+            self.assertIn(ruta, lineas)
 
 
 class TestConsultas(unittest.TestCase):
