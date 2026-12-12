@@ -57,12 +57,34 @@
       "mostrar_edad": true
     },
     {
+      "titulo": "Recoger paquete",
+      "fecha": "2026-11-18",
+      "todo_el_dia": false,
+      "inicio": "17:00",
+      "fin": null,
+      "color": "marrón",
+      "repetir": "no",
+      "notas": "Oficina de Correos",
+      "mostrar_edad": true
+    },
+    {
       "titulo": "Gimnasio",
       "fecha": "2026-11-18",
       "todo_el_dia": false,
       "inicio": "19:00",
       "fin": "20:00",
       "color": "verde",
+      "repetir": "no",
+      "notas": "",
+      "mostrar_edad": true
+    },
+    {
+      "titulo": "Pagar recibos",
+      "fecha": "2026-11-19",
+      "todo_el_dia": true,
+      "inicio": null,
+      "fin": null,
+      "color": "amarillo",
       "repetir": "no",
       "notas": "",
       "mostrar_edad": true
@@ -107,6 +129,17 @@
       "inicio": "21:00",
       "fin": "23:00",
       "color": "morado",
+      "repetir": "no",
+      "notas": "",
+      "mostrar_edad": true
+    },
+    {
+      "titulo": "Mercadillo navideño",
+      "fecha": "2026-11-21",
+      "todo_el_dia": false,
+      "inicio": "11:00",
+      "fin": "13:00",
+      "color": "rosa",
       "repetir": "no",
       "notas": "",
       "mostrar_edad": true

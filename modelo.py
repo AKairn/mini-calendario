@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import shutil
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -25,6 +26,11 @@ REPETICIONES = ["no", "diaria", "semanal", "mensual", "anual"]
 VERSION_FORMATO = 2
 
 RUTA_POR_DEFECTO = Path(__file__).with_name("eventos.json")
+
+# Copias automáticas (ver copia_del_dia): carpeta junto a eventos.json y cuántas se conservan.
+# La carpeta está en el .gitignore: son datos personales.
+CARPETA_COPIAS = "copias"
+COPIAS_A_CONSERVAR = 7
 
 
 @dataclass
@@ -230,6 +236,37 @@ def guardar(eventos: list[Evento], ruta: Path = RUTA_POR_DEFECTO) -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(datos, f, ensure_ascii=False, indent=2)
     tmp.replace(ruta)
+
+
+def carpeta_copias(ruta: Path = RUTA_POR_DEFECTO) -> Path:
+    """Carpeta de las copias automáticas: `copias`, junto al fichero de datos."""
+    return Path(ruta).with_name(CARPETA_COPIAS)
+
+
+def copia_del_dia(ruta: Path, hoy: date, conservar: int = COPIAS_A_CONSERVAR) -> Path | None:
+    """Copia el fichero de datos en copias/eventos-AAAA-MM-DD.json si hoy aún no hay copia.
+
+    La GUI la llama antes de cada guardado, así que la copia de cada día guarda cómo estaban los
+    datos antes del primer cambio de ese día (sirve para recuperar un evento borrado por error).
+    Después borra las más antiguas y deja las `conservar` últimas: son de los últimos días en que
+    cambió algo, no de los últimos días del calendario. Solo toca los ficheros con ese patrón de
+    nombre. Si el fichero de datos aún no existe o ya hay copia de hoy, no hace nada.
+    Devuelve la ruta de la copia nueva o None.
+    """
+    ruta = Path(ruta)
+    if not ruta.exists():
+        return None
+    carpeta = carpeta_copias(ruta)
+    destino = carpeta / f"{ruta.stem}-{hoy.isoformat()}.json"
+    if destino.exists():
+        return None
+    carpeta.mkdir(exist_ok=True)
+    shutil.copy2(ruta, destino)
+    # Los nombres llevan la fecha ISO: ordenados por nombre quedan ordenados por fecha.
+    copias = sorted(carpeta.glob(f"{ruta.stem}-????-??-??.json"))
+    for vieja in copias[:-conservar]:
+        vieja.unlink()
+    return destino
 
 
 # --- consultas -------------------------------------------------------------
