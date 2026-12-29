@@ -108,6 +108,18 @@ class TestEvento(unittest.TestCase):
             with self.assertRaises(ValueError, msg=repr(mala)):
                 Evento("X", mala).validar()
 
+    def test_leer_fecha(self):
+        # v1.0.0: el formulario acepta también la fecha con el día primero.
+        for texto in ("23/12/2026", " 23/12/2026 ", "23-12-2026", "23.12.2026", "23 / 12 / 2026", "2026-12-23"):
+            self.assertEqual(modelo.leer_fecha(texto), "2026-12-23", texto)
+        self.assertEqual(modelo.leer_fecha("3/1/2027"), "2027-01-03")      # 3 de enero, no 1 de marzo
+        self.assertEqual(modelo.leer_fecha("29/02/2028"), "2028-02-29")
+        for mala in ("31/02/2026", "29/02/2027", "12/23/2026", "23/12/26", "23/12", "0/1/2026", "hoy", ""):
+            with self.assertRaises(ValueError, msg=mala) as ctx:
+                modelo.leer_fecha(mala)
+            self.assertIn(f"'{mala}'", str(ctx.exception))
+            self.assertIn("23/12/2026", str(ctx.exception))
+
     def test_validar_todo_el_dia_borra_las_horas(self):
         # Regresión v0.3.2: una hora que no es texto en un evento de todo el día (solo editando a
         # mano) hacía saltar TypeError al ordenar: la app no abría o no guardaba, sin avisar.
@@ -274,6 +286,28 @@ class TestPersistencia(unittest.TestCase):
             self.assertIn(se_espera, str(ctx.exception), contenido)
             self.assertEqual(self.ruta.read_text(encoding="utf-8"), contenido, "cargar() no debe tocar el fichero")
 
+    def test_firma_cambia_al_escribir_en_el_fichero(self):
+        # v1.0.0: así sabe una ventana que otra (o una edición a mano) ha cambiado los datos.
+        self.assertIsNone(modelo.firma(self.ruta))
+        modelo.guardar([Evento("Uno", "2026-01-01")], self.ruta)
+        primera = modelo.firma(self.ruta)
+        self.assertEqual(modelo.firma(self.ruta), primera)
+        modelo.cargar(self.ruta)
+        self.assertEqual(modelo.firma(self.ruta), primera, "leerlo no la cambia")
+        modelo.guardar([Evento("Uno", "2026-01-01"), Evento("Dos", "2026-01-02")], self.ruta)
+        self.assertNotEqual(modelo.firma(self.ruta), primera)
+
+    def test_config(self):
+        # v1.0.0: preferencias junto a los datos. Si faltan o están rotas, valores por defecto.
+        self.assertEqual(modelo.cargar_config(self.ruta), {})
+        modelo.guardar_config({"tema": "gatos"}, self.ruta)
+        self.assertEqual(modelo.ruta_config(self.ruta), self.ruta.with_name("config.json"))
+        self.assertEqual(modelo.cargar_config(self.ruta), {"tema": "gatos"})
+        for roto in ("", "{", "[1]", "null"):
+            modelo.ruta_config(self.ruta).write_text(roto, encoding="utf-8")
+            self.assertEqual(modelo.cargar_config(self.ruta), {}, roto)
+        self.assertFalse(self.ruta.exists(), "no toca los datos")
+
 
 class TestCopias(unittest.TestCase):
     """v0.3.3: copia automática antes del primer cambio de cada día (modelo.copia_del_dia)."""
@@ -327,7 +361,8 @@ class TestFicherosDelRepo(unittest.TestCase):
 
     def test_gitignore_deja_fuera_los_datos_personales(self):
         lineas = (AQUI / ".gitignore").read_text(encoding="utf-8").splitlines()
-        for ruta in ("eventos.json", "eventos.json.tmp", f"{modelo.CARPETA_COPIAS}/", "PROYECTO.md"):
+        for ruta in ("eventos.json", "eventos.json.tmp", modelo.FICHERO_CONFIG, f"{modelo.CARPETA_COPIAS}/",
+                     "PROYECTO.md"):
             self.assertIn(ruta, lineas)
 
 

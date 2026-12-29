@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 105">
+  <!-- Dibujo original de mini-calendario. Los PNG de esta carpeta salen de aquí. -->
+  <ellipse cx="76" cy="98" rx="60" ry="5" fill="#f2cfd9"/>
+  <path d="M112 90 C138 92 142 74 131 66 C125 61 120 66 124 71" fill="none" stroke="#4e3a47" stroke-width="13" stroke-linecap="round"/>
+  <path d="M112 90 C138 92 142 74 131 66 C125 61 120 66 124 71" fill="none" stroke="#7d6272" stroke-width="8" stroke-linecap="round"/>
+  <path d="M30 84 C30 62 48 52 75 52 C102 52 120 62 120 84 C120 94 112 98 100 98 L50 98 C38 98 30 94 30 84Z" fill="#7d6272" stroke="#4e3a47" stroke-width="2.6"/>
+  <path d="M56 97 C54 82 62 74 75 74 C88 74 96 82 94 97Z" fill="#fff9f3"/>
+  <g stroke="#4e3a47" stroke-width="2.6" stroke-linejoin="round">
+    <path d="M40 38 C36 24 37 12 40 7 C49 10 58 17 64 24Z" fill="#7d6272"/><path d="M110 38 C114 24 113 12 110 7 C101 10 92 17 86 24Z" fill="#7d6272"/>
+    <path d="M75 19 C98 19 114 31 114 47 C114 63 98 73 75 73 C52 73 36 63 36 47 C36 31 52 19 75 19Z" fill="#7d6272"/>
+  </g>
+  <path d="M42.500 14.500 C48 17 53 21 56.500 25 C50 27 45 30.500 41.500 34.500 C40 27 40.500 19 42.500 14.500Z" fill="#fbc3cf"/><path d="M107.500 14.500 C102 17 97 21 93.500 25 C100 27 105 30.500 108.500 34.500 C110 27 109.500 19 107.500 14.500Z" fill="#fbc3cf"/>
+  <path d="M75 34 C79 46 96 48 97 58 C94 67 85 71.500 75 71.500 C65 71.500 56 67 53 58 C54 48 71 46 75 34Z" fill="#fff9f3"/>
+  <ellipse cx="55" cy="46" rx="6" ry="7" fill="#ffe08a"/><ellipse cx="95" cy="46" rx="6" ry="7" fill="#ffe08a"/>
+  <ellipse cx="55.500" cy="46" rx="3.600" ry="5.800" fill="#33242d"/><ellipse cx="94.500" cy="46" rx="3.600" ry="5.800" fill="#33242d"/>
+  <circle cx="57" cy="43.500" r="1.700" fill="#fff"/><circle cx="96" cy="43.500" r="1.700" fill="#fff"/>
+  <path d="M72 54 L78 54 L75 58Z" fill="#e5788d"/><path d="M69 59.500 Q72 63.500 75 59.500 Q78 63.500 81 59.500" fill="none" stroke="#4e3a47" stroke-width="2.200" stroke-linecap="round"/>
+  <ellipse cx="59" cy="59" rx="4.500" ry="2.800" fill="#fbc3cf"/><ellipse cx="91" cy="59" rx="4.500" ry="2.800" fill="#fbc3cf"/>
+  <g fill="#fff9f3" stroke="#4e3a47" stroke-width="2.400"><path d="M54 98 C52 89 58 86 63 86 C68 86 73 89 72 98Z"/><path d="M78 98 C77 89 82 86 87 86 C92 86 98 89 96 98Z"/></g>
+</svg>
