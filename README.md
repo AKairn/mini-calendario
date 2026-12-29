@@ -115,9 +115,9 @@ eventos.ejemplo.json    sample data
 
 ## How it was built
 
-Built with Claude (Anthropic's AI assistant), which wrote most of the code and tests.
-I defined what the app should do, decided on every change, reviewed each one and
-tested every version on Windows.
+Built with Claude (Anthropic's AI assistant), which wrote the code, tests and
+documentation and drew the cat theme. I defined what the app should do, decided
+on every change and tested every version on Windows.
 
 ## License
 
