@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import re
 import shutil
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta
@@ -31,6 +32,9 @@ RUTA_POR_DEFECTO = Path(__file__).with_name("eventos.json")
 # La carpeta está en el .gitignore: son datos personales.
 CARPETA_COPIAS = "copias"
 COPIAS_A_CONSERVAR = 7
+
+# Preferencias de la app (de momento, solo el tema), junto a eventos.json. También en el .gitignore.
+FICHERO_CONFIG = "config.json"
 
 
 @dataclass
@@ -146,6 +150,24 @@ def _normalizar_hora(texto: str) -> str:
     return f"{t.hour:02d}:{t.minute:02d}"
 
 
+def leer_fecha(texto: str) -> str:
+    """Fecha escrita por una persona -> "AAAA-MM-DD". Lanza ValueError si no es una fecha que exista.
+
+    Acepta "23/12/2026" (también con guiones o puntos; siempre primero el día) y "2026-12-23". El
+    año, con cuatro cifras: "23/12/26" podría ser 1926 en un cumpleaños.
+    """
+    texto = texto.strip()
+    partes = re.fullmatch(r"(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})", texto)
+    try:
+        if partes:
+            dia, mes, anio = map(int, partes.groups())
+            return date(anio, mes, dia).isoformat()
+        return date.fromisoformat(texto).isoformat()
+    except ValueError:
+        raise ValueError(f"Fecha no válida: '{texto}'. Escribe una fecha que exista, como 23/12/2026 "
+                         "o 2026-12-23, con el año de cuatro cifras.") from None
+
+
 def _ultimo_dia(anio: int, mes: int) -> int:
     return calendar.monthrange(anio, mes)[1]
 
@@ -236,6 +258,41 @@ def guardar(eventos: list[Evento], ruta: Path = RUTA_POR_DEFECTO) -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(datos, f, ensure_ascii=False, indent=2)
     tmp.replace(ruta)
+
+
+def firma(ruta: Path) -> tuple[int, int] | None:
+    """Fecha de modificación y tamaño del fichero, o None si no existe (o no se puede consultar).
+
+    Si cambia entre dos momentos, alguien ha escrito en él: otra ventana de la app o una edición a
+    mano. Solo pregunta al sistema, no lee el fichero, así que se puede llamar a menudo.
+    """
+    try:
+        datos = Path(ruta).stat()
+    except OSError:
+        return None
+    return datos.st_mtime_ns, datos.st_size
+
+
+def ruta_config(ruta: Path = RUTA_POR_DEFECTO) -> Path:
+    """Fichero de preferencias: `config.json`, junto al fichero de datos."""
+    return Path(ruta).with_name(FICHERO_CONFIG)
+
+
+def cargar_config(ruta: Path = RUTA_POR_DEFECTO) -> dict:
+    """Preferencias guardadas junto al fichero de datos `ruta`, o {} si no hay o no se pueden leer.
+
+    Al contrario que con los eventos, aquí un fichero roto no es un problema: se usan los valores
+    por defecto.
+    """
+    try:
+        config = json.loads(ruta_config(ruta).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def guardar_config(config: dict, ruta: Path = RUTA_POR_DEFECTO) -> None:
+    ruta_config(ruta).write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def carpeta_copias(ruta: Path = RUTA_POR_DEFECTO) -> Path:

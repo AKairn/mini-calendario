@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28">
+  <!-- Dibujo original de mini-calendario. Los PNG de esta carpeta salen de aquí. -->
+  <g fill="#d9708c"><ellipse cx="5.200" cy="13" rx="3" ry="4" transform="rotate(-18 5.200 13)"/><ellipse cx="11" cy="6.800" rx="3.100" ry="4.300" transform="rotate(-6 11 6.800)"/><ellipse cx="17.500" cy="6.800" rx="3.100" ry="4.300" transform="rotate(6 17.500 6.800)"/><ellipse cx="23" cy="13" rx="3" ry="4" transform="rotate(18 23 13)"/><path d="M14.200 13 C18.500 13 22 17.500 22 21 C22 24 19.500 25.200 17.500 24.700 C16.200 24.400 15.300 24 14.200 24 C13 24 12.100 24.400 10.900 24.700 C8.800 25.200 6.400 24 6.400 21 C6.400 17.500 9.800 13 14.200 13Z"/></g>
+</svg>

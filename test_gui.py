@@ -9,12 +9,15 @@ import importlib.util
 import platform
 import shutil
 import tempfile
+import time as time_mod
 import unittest
 from datetime import date, datetime, time, timedelta
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from unittest import mock
 
 import modelo
+import temas
 from modelo import Evento
 
 AQUI = Path(__file__).parent
@@ -52,6 +55,13 @@ def _todos(widget):
 class TestGUI(unittest.TestCase):
     def setUp(self):
         self.cal = _cargar_calendario()
+        # Las ventanas de aviso bloquearían los tests: se apuntan en self.avisos en lugar de abrirse.
+        self.avisos = []
+        self.responder = True      # lo que "contesta" a las preguntas de sí o no
+        for tipo in ("showerror", "showwarning", "askyesno"):
+            parche = mock.patch.object(self.cal.messagebox, tipo, self._aviso_falso(tipo))
+            parche.start()
+            self.addCleanup(parche.stop)
         self.tmp = tempfile.mkdtemp()
         self.ruta = Path(self.tmp) / "eventos.json"
         shutil.copy(AQUI / "eventos.ejemplo.json", self.ruta)
@@ -63,8 +73,16 @@ class TestGUI(unittest.TestCase):
     def tearDown(self):
         self.app.destroy()
         shutil.rmtree(self.tmp, ignore_errors=True)
+        # Ningún test debe provocar un error inesperado (el que lo hace a propósito vacía la lista).
+        self.assertEqual([a for a in self.avisos if a[1] == "Error inesperado"], [])
 
     # --- utilidades -----------------------------------------------------------
+
+    def _aviso_falso(self, tipo):
+        def aviso(titulo, mensaje, **_opciones):
+            self.avisos.append((tipo, titulo, mensaje))
+            return self.responder
+        return aviso
 
     def _formulario(self):
         return [w for w in self.app.winfo_children() if isinstance(w, self.cal.FormularioEvento)][-1]
@@ -385,18 +403,18 @@ class TestGUI(unittest.TestCase):
                 self.assertEqual(fila.pasado, titulo in pasados, f"{titulo} en {vista}")
                 color_texto = {str(w.cget("fg")) for w in _todos(fila)
                                if w.winfo_class() == "Label" and titulo in str(w.cget("text"))}
-                esperado = self.cal.TEXTO_PASADO if titulo in pasados else "black"
+                esperado = self.app.tema.texto_pasado if titulo in pasados else self.app.tema.texto
                 self.assertEqual(color_texto, {esperado}, f"{titulo} en {vista}")
         # Mes: etiqueta con el color aclarado y texto gris; las demás, con su color.
         self.app.fecha = hoy
         self._mostrar("mes")
         for c in self.app.contenido.winfo_children():
             for et, e in zip(getattr(c, "etiquetas", []), modelo.eventos_del_dia(self.app.eventos, getattr(c, "dia", hoy))):
-                color = self.cal.COLORES_HEX[e.color]
+                color = self.app.tema.colores[e.color]
                 if e.titulo in pasados:
-                    esperado = (self.cal.aclarar(color), self.cal.TEXTO_PASADO_MES)
+                    esperado = (temas.aclarar(color), self.app.tema.texto_pasado_mes)
                 else:
-                    esperado = (color, self.cal.texto_sobre(color))
+                    esperado = (color, temas.texto_sobre(color))
                 self.assertEqual((str(et.cget("bg")), str(et.cget("fg"))), esperado, e.titulo)
 
     def test_redibujo_programado_al_terminar_un_evento(self):
@@ -472,31 +490,18 @@ class TestGUI(unittest.TestCase):
         self.assertIn(self.app._id_redibujo, pendientes, "y programarse el siguiente")
 
     def test_colores_y_texto_legible_en_mes(self):
-        # v0.3.2: cuatro colores más y, en Mes, texto blanco u oscuro según cuál se lea mejor.
-        cal = self.cal
-        self.assertEqual(list(cal.COLORES_HEX), modelo.COLORES)
-        self.assertEqual(len(modelo.COLORES), 10)
-        self.assertAlmostEqual(cal.contraste("#000000", "#ffffff"), 21, places=1)
-        self.assertEqual(cal.aclarar("#000000", 0.5), "#808080")
-        self.assertEqual(cal.aclarar("#3b6fd1", 0), "#3b6fd1")
-        for nombre, color in cal.COLORES_HEX.items():
-            elegido = cal.texto_sobre(color)
-            otro = cal.TEXTO_OSCURO if elegido == "#ffffff" else "#ffffff"
-            self.assertGreaterEqual(cal.contraste(color, elegido), cal.contraste(color, otro), nombre)
-        self.assertEqual(cal.texto_sobre(cal.COLORES_HEX["amarillo"]), cal.TEXTO_OSCURO)
-        self.assertEqual(cal.texto_sobre(cal.COLORES_HEX["naranja"]), cal.TEXTO_OSCURO)
-        self.assertGreaterEqual(cal.contraste(cal.COLORES_HEX["verde"], "#ffffff"), 4.5)
-        # Un evento de todo el día de cada color hoy (nunca cuentan como pasados): en Mes cada
-        # etiqueta lleva su color y el texto que mejor se lee.
-        self.app.eventos[:] = [Evento(f"Color {n}", self.hoy.isoformat(), color=n) for n in modelo.COLORES]
-        self.app.fecha = self.hoy
-        self._mostrar("mes")
-        celda = self._celda_mes(self.hoy)
-        vistos = {}
-        for et in celda.etiquetas:
-            nombre = et.cget("text").removeprefix("Color ")
-            vistos[nombre] = (str(et.cget("bg")), str(et.cget("fg")))
-        self.assertEqual(vistos, {n: (h, cal.texto_sobre(h)) for n, h in cal.COLORES_HEX.items()})
+        # v0.3.2: en Mes, texto blanco u oscuro según cuál se lea mejor. Un evento de todo el día de
+        # cada color hoy (nunca cuentan como pasados), con los dos temas.
+        for clave, tema in temas.TEMAS.items():
+            self.app.cambiar_tema(clave)
+            self.app.eventos[:] = [Evento(f"Color {n}", self.hoy.isoformat(), color=n) for n in modelo.COLORES]
+            self.app.fecha = self.hoy
+            self._mostrar("mes")
+            vistos = {}
+            for et in self._celda_mes(self.hoy).etiquetas:
+                nombre = et.cget("text").removeprefix("Color ")
+                vistos[nombre] = (str(et.cget("bg")), str(et.cget("fg")))
+            self.assertEqual(vistos, {n: (h, temas.texto_sobre(h)) for n, h in tema.colores.items()}, clave)
 
     def test_crear_editar_borrar_desde_formulario(self):
         self.app.nuevo_evento(self.hoy)
@@ -553,17 +558,10 @@ class TestGUI(unittest.TestCase):
         self.assertIn("Segundo", [e.titulo for e in modelo.cargar(self.ruta)])
 
     def test_si_la_copia_falla_avisa_y_guarda_igual(self):
-        import tkinter.messagebox as mb
         (Path(self.tmp) / "copias").write_text("un fichero donde debería ir la carpeta", encoding="utf-8")
-        avisos = []
-        original = mb.showwarning
-        mb.showwarning = lambda *a, **k: avisos.append(a)
-        try:
-            self.app.eventos.append(Evento("Se guarda", self.hoy.isoformat()))
-            self.app._persistir()
-        finally:
-            mb.showwarning = original
-        self.assertEqual(len(avisos), 1)
+        self.app.eventos.append(Evento("Se guarda", self.hoy.isoformat()))
+        self.app._persistir()
+        self.assertEqual([a[:2] for a in self.avisos], [("showwarning", "Copia de seguridad")])
         self.assertIn("Se guarda", [e.titulo for e in modelo.cargar(self.ruta)])
 
     def test_version_en_el_titulo(self):
@@ -594,7 +592,7 @@ class TestGUI(unittest.TestCase):
 
     def test_atajos_de_teclado(self):
         # v0.3.3: h = Hoy; 1-4 = las cuatro vistas (además de los que ya había).
-        for secuencia in ("<Escape>", "<Left>", "<Right>", "<n>", "<h>", "<F1>",
+        for secuencia in ("<Escape>", "<Left>", "<Right>", "<n>", "<N>", "<h>", "<H>", "<F1>",
                           "<Key-1>", "<Key-2>", "<Key-3>", "<Key-4>"):
             self.assertIn(secuencia, self.app.atajos)
             self.assertTrue(self.app.bind(secuencia), f"{secuencia} sin enlazar")
@@ -605,22 +603,241 @@ class TestGUI(unittest.TestCase):
         self.assertNotEqual(self.app.fecha, self.hoy)
         self.app.atajos["<h>"](); self.app.update()
         self.assertEqual((self.app.fecha, self.app.vista), (self.hoy, "mes"))
+        # v1.0.0: con Bloq Mayús, Tk recibe "H" y "N"; tienen que hacer lo mismo.
+        self.assertEqual(self.app.atajos["<H>"], self.app.atajos["<h>"])
+        self.assertEqual(self.app.atajos["<N>"], self.app.atajos["<n>"])
 
     def test_evento_invalido_no_se_guarda(self):
-        import tkinter.messagebox as mb
-        avisos = []
-        original = mb.showwarning
-        mb.showwarning = lambda *a, **k: avisos.append(a)
-        try:
-            self.app.nuevo_evento(self.hoy)
-            form = self._formulario()
-            form.v_titulo.set("Mala"); form.v_todo_el_dia.set(False); form.v_inicio.set("25:99")
-            form._guardar()
-            form.destroy()
-        finally:
-            mb.showwarning = original
-        self.assertTrue(avisos)
+        self.app.nuevo_evento(self.hoy)
+        form = self._formulario()
+        form.v_titulo.set("Mala"); form.v_todo_el_dia.set(False); form.v_inicio.set("25:99")
+        form._guardar()
+        form.destroy()
+        self.assertEqual([a[:2] for a in self.avisos], [("showwarning", "Revisa el evento")])
         self.assertNotIn("Mala", [e.titulo for e in self.app.eventos])
+
+    # --- v1.0.0: datos cambiados por fuera (dos ventanas, edición a mano) ------------
+
+    def _titulos_guardados(self):
+        return [e.titulo for e in modelo.cargar(self.ruta)]
+
+    def _otra_ventana(self):
+        otra = self.cal.App(self.ruta)
+        self.addCleanup(otra.destroy)
+        otra.update()
+        return otra
+
+    def test_dos_ventanas_no_se_pisan(self):
+        # Hasta la v0.3.3, la última ventana que guardaba borraba lo añadido en la otra, sin avisar.
+        original = next(e for e in self.app.eventos if e.titulo == "Gimnasio")
+        borrado = next(e for e in self.app.eventos if e.titulo == "Pagar recibos")
+        antes = len(self.app.eventos)
+        otra = self._otra_ventana()
+        otra.guardar_evento(Evento("Añadido en la otra", self.hoy.isoformat()))
+        # Nuevo, editado y borrado, cada uno después de un cambio en la otra ventana.
+        self.app.guardar_evento(Evento("Añadido en esta", self.hoy.isoformat()))
+        otra.guardar_evento(Evento("Otro más en la otra", self.hoy.isoformat()))
+        self.app.guardar_evento(Evento("Piscina", original.fecha), original)
+        otra.guardar_evento(Evento("Y otro", self.hoy.isoformat()))
+        self.app.borrar_evento(borrado)
+        titulos = self._titulos_guardados()
+        for titulo in ("Añadido en la otra", "Añadido en esta", "Otro más en la otra", "Piscina", "Y otro"):
+            self.assertEqual(titulos.count(titulo), 1, titulo)
+        self.assertNotIn("Gimnasio", titulos)
+        self.assertNotIn("Pagar recibos", titulos)
+        self.assertEqual(len(titulos), antes + 4 - 1)
+        self.assertEqual(self.avisos, [])
+
+    def test_mismo_evento_cambiado_en_las_dos_ventanas(self):
+        # No se puede saber cuál vale: avisa, no guarda y deja el formulario abierto con lo escrito.
+        otra = self._otra_ventana()
+        self.app.editar_evento(next(e for e in self.app.eventos if e.titulo == "Dentista"))
+        form = self._formulario()
+        form.v_titulo.set("Dentista (cambiado aquí)")
+        en_otra = next(e for e in otra.eventos if e.titulo == "Dentista")
+        otra.guardar_evento(Evento("Dentista (cambiado en la otra)", en_otra.fecha), en_otra)
+        for _ in range(2):      # insistir tampoco lo guarda a medias ni en silencio
+            form._guardar(); self.app.update()
+            self.assertTrue(form.winfo_exists())
+        self.assertEqual([a[:2] for a in self.avisos], [("showwarning", "No se ha guardado")] * 2)
+        self.assertIn("Dentista (cambiado en la otra)", self._titulos_guardados())
+        self.assertNotIn("Dentista (cambiado aquí)", self._titulos_guardados())
+        form._borrar()          # borrarlo, lo mismo
+        self.assertEqual(self.avisos[-1][:2], ("showwarning", "No se ha borrado"))
+        self.assertTrue(form.winfo_exists())
+        form._guardar(como_nuevo=True); self.app.update()     # la salida que propone el aviso
+        self.assertFalse(form.winfo_exists())
+        titulos = self._titulos_guardados()
+        self.assertIn("Dentista (cambiado aquí)", titulos)
+        self.assertIn("Dentista (cambiado en la otra)", titulos)
+
+    def test_al_volver_a_la_ventana_se_ven_los_cambios_de_fuera(self):
+        programado = self.app._id_redibujo
+        self.app._al_volver(); self.app.update()               # sin cambios: ni recarga ni redibuja
+        self.assertEqual(self.app._id_redibujo, programado)
+        otra = self._otra_ventana()
+        otra.guardar_evento(Evento("Desde la otra", self.hoy.isoformat()))
+        # Con un formulario abierto no se recarga (el formulario apunta a un evento de la lista).
+        self.app.nuevo_evento(self.hoy); self.app.update()
+        self.app._al_volver(); self.app.update()
+        self.assertNotIn("Desde la otra", [e.titulo for e in self.app.eventos])
+        self._formulario().destroy(); self.app.update()
+        self.app._al_volver(); self.app._al_volver(); self.app.update()
+        self.assertIn("Desde la otra", " ".join(self._textos(self.app.contenido)))
+
+    def test_fichero_roto_por_fuera_no_se_sobrescribe(self):
+        # Una edición a mano a medias con la app abierta: no se guarda encima y no se pierde lo escrito.
+        self.ruta.write_text('{"eventos": [{"titulo": "A medias", ', encoding="utf-8")
+        roto = self.ruta.read_text(encoding="utf-8")
+        self.app._al_volver(); self.app.update()
+        self.assertEqual(self.avisos, [], "al volver no molesta; sigue viéndose lo que había")
+        self.assertTrue(self.app.eventos)
+        self.app.nuevo_evento(self.hoy)
+        form = self._formulario()
+        form.v_titulo.set("Importante")
+        form._guardar(); self.app.update()
+        self.assertEqual([a[:2] for a in self.avisos], [("showwarning", "No se ha guardado")])
+        self.assertIn("línea 1", self.avisos[0][2])
+        self.assertEqual(self.ruta.read_text(encoding="utf-8"), roto)
+        self.assertTrue(form.winfo_exists())
+        # Arreglado el fichero, el mismo formulario guarda sin perder lo que haya en él.
+        modelo.guardar([Evento("Arreglado a mano", self.hoy.isoformat())], self.ruta)
+        form._guardar(); self.app.update()
+        self.assertEqual(sorted(self._titulos_guardados()), ["Arreglado a mano", "Importante"])
+
+    def test_si_el_fichero_desaparece_no_se_pierde_lo_que_hay_abierto(self):
+        cuantos = len(self.app.eventos)
+        self.ruta.unlink()
+        self.app._al_volver(); self.app.update()
+        self.app.guardar_evento(Evento("Nuevo", self.hoy.isoformat()))
+        self.assertEqual(len(self._titulos_guardados()), cuantos + 1)
+
+    # --- v1.0.0: fallos que con pythonw no se veían -----------------------------------
+
+    def test_fichero_que_no_se_puede_leer_avisa_y_no_abre(self):
+        # Con pythonw, un OSError al abrir (permisos, bloqueado) dejaba la app sin abrir y sin avisar.
+        carpeta = Path(self.tmp) / "no_es_un_fichero.json"
+        carpeta.mkdir()
+        self.cal.main(carpeta)
+        self.assertEqual([a[0] for a in self.avisos], ["showerror"])
+        self.assertIn(str(carpeta), self.avisos[0][2])
+
+    def test_error_inesperado_avisa_una_vez(self):
+        def falla():
+            raise RuntimeError("fallo de prueba")
+        with mock.patch("sys.stderr", None):        # como con pythonw
+            for _ in range(3):
+                self.app.after(1, falla)
+                time_mod.sleep(0.01)
+                self.app.update()
+        inesperados = [a for a in self.avisos if a[1] == "Error inesperado"]
+        self.assertEqual(len(inesperados), 1)
+        self.assertIn("RuntimeError: fallo de prueba", inesperados[0][2])
+        self.assertIn("test_gui.py, línea", inesperados[0][2])
+        self.avisos.clear()
+
+    # --- v1.0.0: fecha escrita como 23/12/2026 ------------------------------------------
+
+    def test_fecha_con_el_dia_primero_desde_el_formulario(self):
+        self.app.nuevo_evento(date(2026, 12, 23))
+        form = self._formulario()
+        self.assertEqual(form.v_fecha.get(), "2026-12-23")
+        form.v_titulo.set("Reyes")
+        form.v_fecha.set("6/1/2027")
+        form._guardar(); self.app.update()
+        self.assertEqual(next(e for e in modelo.cargar(self.ruta) if e.titulo == "Reyes").fecha, "2027-01-06")
+        self.app.nuevo_evento(self.hoy)
+        form = self._formulario()
+        form.v_titulo.set("Imposible")
+        form.v_fecha.set("31/02/2027")
+        form._guardar()
+        self.assertTrue(form.winfo_exists())
+        self.assertIn("31/02/2027", self.avisos[-1][2])
+        self.assertNotIn("Imposible", self._titulos_guardados())
+
+    # --- v1.0.0: temas -------------------------------------------------------------------
+
+    def _imagenes_a_la_vista(self):
+        return [str(w.cget("image")) for w in _todos(self.app.contenido)
+                if w.winfo_class() == "Label" and str(w.cget("image"))]
+
+    def test_tema_de_gatos_se_elige_en_acerca_de_y_se_recuerda(self):
+        self.assertIs(self.app.tema, temas.TEMAS["normal"])
+        self.assertFalse(modelo.ruta_config(self.ruta).exists())
+        self.app.vista, self.app.fecha = "semana", self.hoy + timedelta(days=30)
+        self._mostrar()
+        ventana = self.app.acerca_de(); self.app.update()
+        self.assertEqual({c: b.cget("text") for c, b in ventana.botones_tema.items()},
+                         {"normal": "Normal", "gatos": "Gatos"})
+        ventana.botones_tema["gatos"].invoke(); self.app.update()
+        self.assertIs(self.app.tema, temas.TEMAS["gatos"])
+        self.assertEqual((self.app.vista, self.app.fecha), ("semana", self.hoy + timedelta(days=30)))
+        self.assertEqual(str(self.app.cget("bg")), temas.TEMAS["gatos"].fondo)
+        # La barra se ha vuelto a crear y sigue encima del contenido.
+        self.assertLess(self.app.barra.winfo_y(), self.app.contenido.winfo_y())
+        ventana.destroy()
+        otra = self._otra_ventana()
+        self.assertIs(otra.tema, temas.TEMAS["gatos"], "al volver a abrir, sigue el mismo tema")
+        # Y de vuelta al normal, con los colores de siempre también en los widgets ttk.
+        self.app.cambiar_tema("normal"); self.app.update()
+        self.assertEqual(modelo.cargar_config(self.ruta), {"tema": "normal"})
+        estilo = self.cal.ttk.Style(self.app)
+        for clase, fondo in self.app._fondos_ttk.items():
+            self.assertEqual(str(estilo.lookup(clase, "background")), fondo, clase)
+
+    def test_config_editada_a_mano_con_un_tema_que_no_existe(self):
+        for valor in ("oscuro", ["gatos"], None, 3):
+            modelo.guardar_config({"tema": valor}, self.ruta)
+            otra = self._otra_ventana()
+            self.assertIs(otra.tema, temas.TEMAS["normal"], repr(valor))
+            ventana = otra.acerca_de()
+            self.assertEqual(ventana.v_tema.get(), "normal")
+            ventana.destroy()       # solo puede haber una ventana modal a la vez
+
+    def test_gatos_en_los_dias_sin_eventos_y_huella_en_hoy(self):
+        self.app.eventos[:] = [Evento("Algo", self.hoy.isoformat())]
+        for clave, gatos in (("normal", False), ("gatos", True)):
+            self.app.cambiar_tema(clave)
+            for vista, vacios in (("tres", 2), ("semana", 6), ("mes", 0), ("dia", 0)):
+                self.app.fecha = self.hoy
+                self._mostrar(vista)
+                # En Día la cabecera no lleva el nombre del día: ahí no hay sitio para la huella.
+                esperadas = (vacios + (vista != "dia")) if gatos else 0
+                self.assertEqual(len(self._imagenes_a_la_vista()), esperadas, f"{vista}, tema {clave}")
+        self.app.fecha = self.hoy + timedelta(days=1)       # un día vacío en Día
+        self._mostrar("dia")
+        self.assertEqual(len(self._imagenes_a_la_vista()), 1)
+
+    def test_tema_de_gatos_con_la_ventana_minima(self):
+        self.app.cambiar_tema("gatos")
+        self.app.geometry(f"{self.app.px(640)}x{self.app.px(420)}")
+        for vista in self.cal.VISTAS:
+            for eventos in ([], [Evento(PALABRA_LARGA, self.hoy.isoformat(), notas=TITULO_LARGO)] * 15):
+                self.app.eventos[:] = eventos
+                self.app.fecha = self.hoy
+                self._mostrar(vista)
+                c = self.app.contenido
+                for p in self._paneles():
+                    self.assertLessEqual(p.winfo_x() + p.winfo_width(), c.winfo_width() + 2, vista)
+                if not eventos:
+                    listas = [w for w in _todos(c) if isinstance(w, self.cal.ListaDesplazable)]
+                    self.assertFalse(any(l.barra_visible for l in listas), f"el gato no cabe en {vista}")
+                for w in self.app.barra.winfo_children():
+                    if w is not self.app.etiqueta_periodo:
+                        self.assertLessEqual(w.winfo_x() + w.winfo_width(), self.app.barra.winfo_width() + 1, vista)
+
+    def test_sin_los_dibujos_el_tema_de_gatos_funciona_igual(self):
+        with mock.patch.object(self.cal, "CARPETA_IMG", Path(self.tmp) / "no_existe"):
+            self.app.cambiar_tema("gatos")
+            for vista in self.cal.VISTAS:
+                self._mostrar(vista)
+                self.assertEqual(self._imagenes_a_la_vista(), [])
+
+    def test_si_no_se_puede_guardar_el_tema_avisa_y_lo_usa_igual(self):
+        modelo.ruta_config(self.ruta).mkdir()
+        self.app.cambiar_tema("gatos")
+        self.assertEqual([a[:2] for a in self.avisos], [("showwarning", "Aspecto")])
+        self.assertIs(self.app.tema, temas.TEMAS["gatos"])
 
 
 if __name__ == "__main__":
